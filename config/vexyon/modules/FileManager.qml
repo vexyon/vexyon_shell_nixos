@@ -1089,7 +1089,7 @@ FloatingWindow {
 
     // ---- selector de ficheros del sistema ------------------------------------
     //  El MISMO gestor hace de diálogo de abrir/guardar para todo el sistema:
-    //  las apps (portal xdg, servicio vexyon-portal), AirDrop y cualquier
+    //  las apps (portal xdg, servicio vexyon-portal) y cualquier
     //  script llegan por `vexyon-pick`, que pide una ventana con
     //  `qs ipc call vexyon pick <id> <json>` (shell.qml) y espera la respuesta
     //  que FilePicker.reply() le deja en su FIFO. Cerrar la ventana = cancelar.
@@ -1906,8 +1906,8 @@ FloatingWindow {
                     Text {
                         Layout.fillWidth: fm.pickMode !== "save"
                         Layout.maximumWidth: fm.pickMode === "save" ? 220 : -1
-                        // El título lo pone quien pide (una app, omdrop): se traduce si es
-                        // uno conocido ("Open", "Save received files to"…), si no tal cual.
+                        // El título lo pone quien pide (una app, un script): se traduce si
+                        // es uno conocido ("Open", "Save as"…), si no tal cual.
                         text: fm.pickTitle !== "" ? I18n.t(fm.pickTitle)
                             : fm.pickMode === "save" ? I18n.t("Save as")
                             : fm.pickMode === "folder" ? I18n.t("Choose a folder")

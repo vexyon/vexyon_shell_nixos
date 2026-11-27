@@ -93,16 +93,6 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
   the VMs' NAT; `passt` is installed, and `iptables` only if no `iptables`
   command exists.
 
-- **AirDrop: newer upstream releases.** omdrop 0.16.4 → 0.18.12 and
-  omdrop-owl → release 0.3.0 (the newest of its line; from 0.4 it is
-  "Owly", a rewrite with its own system service that Vexyon does not
-  integrate yet). Arch: the installer now also installs what omdrop's
-  receiver imports (`python-libarchive-c`, `keyutils`); NixOS: the receiver
-  check uses the packaged Python and libkeyutils. New
-  `tools/update-airdrop-pins` in each repository moves both pins to the
-  newest compatible releases and checks the result, so they stay
-  reproducible (pinned) without going stale.
-
 ### Fixed
 
 - **Theme switcher (Super+Alt+T) lagged when an arrow key was held.** The
@@ -187,14 +177,13 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
   folders themselves are not renamed. The display-change dialog said
   "…in 8 s si no confirmas" in English; it now has a proper sentence in
   each language.
-- **NixOS: "pkexec must be setuid root" (AirDrop, Settings → Modules).**
+- **NixOS: "pkexec must be setuid root" (Settings → Modules).**
   Recent nixpkgs no longer installs `/run/wrappers/bin/pkexec` unless
   `security.polkit.enablePkexecWrapper` is set; only the store's pkexec,
-  without setuid, was left, so AirDrop's radio and the module switches could
-  not become root. The NixOS module now sets it (`mkDefault`, only where the
-  option exists). Settings → AirDrop names this case ("This NixOS has no
-  setuid pkexec…") instead of "reinstall polkit", and Settings → Modules no
-  longer reports it as "Not authorized".
+  without setuid, was left, so the module switches could not become root.
+  The NixOS module now sets it (`mkDefault`, only where the option exists),
+  and Settings → Modules no longer reports it as "Not authorized".
+
 - **File choosers failed: "No file chooser is available … Could not activate
   remote peer 'org.freedesktop.portal.Desktop': startup job failed".**
   Since xdg-desktop-portal 1.21 the portal's unit is
@@ -208,15 +197,6 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
   session started it), so nothing bound to it outlives the display.
   Installed by `install.sh` (`/etc/systemd/user`) and the NixOS module
   (`systemd.user.targets.vexyon-session`).
-- **AirDrop: "pkexec must be setuid root"** when turning visibility on or
-  looking for devices. `vexyon-airdrop` now checks whether pkexec can become
-  root and why not — not found, not setuid, on a `nosuid` mount, or the
-  session has `no_new_privs` — and says so in the panel and in a new
-  Settings → AirDrop row. Under `no_new_privs` the root-needing commands
-  (`on`, `off`, `peers`, `send`) are re-run as a transient unit of the
-  user's systemd manager (`systemd-run --user`), which does not inherit it;
-  polkit still decides. AirDrop's *Change* folder no longer depends on the
-  desktop portal: omdrop asks the Vexyon file manager (`OMDROP_PICKER`).
 - **Headset on one side after login, again** (Corsair HS80 MAX, a 2.4 GHz
   USB dongle). The login-time mixer write was not enough: the dongle can
   apply it late or lose it after PipeWire suspends the idle device. The same
@@ -293,25 +273,8 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
   `xdg-desktop-portal-gtk` as the fallback, which it hands the request to by
   itself when the shell is not running. The session exports
   `GTK_USE_PORTAL=1` so GTK 3 apps and Firefox use the portal.
-- **AirDrop** (new optional module, Settings → Modules → AirDrop, on by
-  default). Send and receive files with nearby iPhones, iPads and Macs from a
-  new bar button (left click: its panel; right click: visible / not
-  visible): visible for 10 minutes, 30 minutes, an hour or until turned off,
-  to Everyone or Contacts Only, under this computer's **host name**. The
-  panel finds nearby devices (names arrive as they answer) and sends files
-  picked in the desktop's file chooser, with progress and cancel. Received
-  files go to the Downloads folder in the shell's language, onto the
-  clipboard and into the notification center. Settings → AirDrop shows the
-  Wi-Fi card and how AirDrop runs on it, what is missing, the Contacts Only
-  list and the folder. Built on two upstream projects, pinned and installed
-  by Vexyon: omdrop-owl (the AWDL radio, through OWL, for Wi-Fi cards
-  without Apple's chip) and omdrop 0.16.4 (command and receiver). A session
-  module: nothing runs until AirDrop is turned on, and only while visible.
-  Its bar button is in the default layout and added once to existing ones;
-  it can be moved or removed like any widget, and disappears with the
-  module off.
 - **Notification center: clicking a notification runs its default action**
-  (for example, opening a file AirDrop received). Notifications without one
+  (for example, opening a file an app announces). Notifications without one
   behave as before.
 
 - **VMs: Start with 3D acceleration.** A Linux guest's graphics are drawn
@@ -369,10 +332,6 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
   will be deleted permanently and asks first. When a drive has no usable
   trash, it asks before deleting permanently instead of failing. Shift+Delete
   deletes permanently, after asking.
-- **AirDrop: who can send is chosen in Settings only.** The panel lost its
-  Everyone / Contacts Only chips (it shows one line while Contacts Only is
-  on). Settings explains that Contacts Only is optional and needs no Mac or
-  Contacts app: it is a list of Apple ID emails or phone numbers kept there.
 - **Screen recording is on Super+R** (was Super+Shift+V). Existing
   installs are moved once, only while Super+R is free; a later choice of
   your own is never undone. Super+Shift+C opens the calculator, as before.
@@ -416,6 +375,23 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
 
 ### Removed
 
+- **AirDrop.** Taken out of Vexyon on both platforms, and nothing of it is
+  left: no module, bar button, panel or Settings page, no omdrop or
+  omdrop-owl, and no firewall port (TCP 8771 on `awdl0` was the only port
+  Vexyon opened). Updating cleans an install that had it. Arch: `install.sh`
+  uninstalls the omdrop-owl package it built (its root helper, polkit
+  action, NetworkManager rule and `awdl0` link), removes the omdrop plugin,
+  the `omdrop` command, its compat helper and `/etc/omdrop`, deletes the ufw
+  or firewalld rule, and drops the old files from `~/.config/vexyon`; the
+  packages it had pulled in that other software may use (git, base-devel,
+  hostapd, libheif, python-libarchive-c, keyutils) stay. NixOS: the flake
+  loses its `omdrop-owl` input, so the rebuild takes away the radio, its
+  polkit action, NetworkManager rule and firewall port. Both: at the next
+  start the shell removes, once, AirDrop's bar button and settings from
+  `shell.json` and what omdrop set up in the home folder — the receiver's
+  user service, `~/.config/airdrop`, `~/.config/omdrop`, the AirDrop
+  identity in `~/.omdrop`, the `omdrop` link, its link-file handler and file
+  types (also from `mimeapps.list`) and its caches. Received files are kept.
 - Dead code: 12 unused translations, three unused functions (`Audio.nodeVolume`,
   `Vm.reboot_`, `Vm.setUsbRedir`), compiled Python caches that were committed
   by mistake (`.gitignore` added), and a calendar-panel animation that never

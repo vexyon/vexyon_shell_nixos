@@ -12,8 +12,7 @@
 #                                   "filters":[{"name","patterns":[…]}],"filter"}
 #  Exit: 0 chosen, 1 cancelled, 2 no Vexyon shell to ask.
 #
-#  The first form is the contract of omdrop's file chooser (pick.py), so
-#  AirDrop uses it through OMDROP_PICKER. How the answer comes back:
+#  The first form is for scripts. How the answer comes back:
 #  services/FilePicker.qml. Nothing stays running: this script waits on its
 #  own FIFO and is gone once the window closes.
 # ============================================================================

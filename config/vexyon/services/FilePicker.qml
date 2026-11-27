@@ -6,7 +6,7 @@ import Quickshell
 // ============================================================================
 //  FilePicker — the Vexyon file manager as the file chooser of the whole
 //  system. Whoever needs a file or a folder (an app through the desktop
-//  portal → vexyon-portal, AirDrop, a script) runs `vexyon-pick`, which:
+//  portal → vexyon-portal, a script) runs `vexyon-pick`, which:
 //    1. makes a FIFO at $XDG_RUNTIME_DIR/vexyon-pick/<id> and waits on it;
 //    2. asks the shell: `qs ipc call vexyon pick <id> <json>` (shell.qml),
 //       which opens a file manager window in pick mode (FileManager.qml:

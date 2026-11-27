@@ -20,6 +20,100 @@ VEXYON OUT-OF-THE-BOX POLICY Every Vexyon feature must ship together with all re
 
 PERMANENT POLICY: If Vexyon's installation changes, its GitHub README.md MUST be updated in the same development task. No exceptions.
 
+## Session: AirDrop removed — nothing of it left, no port open to the outside
+
+### Why
+
+The owner asked to remove AirDrop entirely ("que no quedi ni rastre") and
+to have the firewall closed to the outside; the VMs' exceptions stay. With
+an Intel card AirDrop only worked in exclusive mode (Wi-Fi off while
+visible), and TCP 8771 on `awdl0` was the only port Vexyon opened.
+
+### What changed
+
+- **Shell (both repos, byte-identical).** Deleted `bin/vexyon-airdrop`,
+  `bin/vexyon-omdrop-compat`, `modules/AirDropPanel.qml`,
+  `services/AirDrop.qml`. Out of Settings (menu, title, page), the bar
+  (WidgetView, WidgetRegistry catalog, default layout, `barSection`),
+  Panels, `shell.qml`, Modules (catalog entry, `airdropOn`, the bar-button
+  seed), Icons (`airdrop`, `users`, `send`), the `shell.json` seed. 66
+  translations used only by AirDrop removed (each checked absent from every
+  other file). Comments that named AirDrop or omdrop (file chooser,
+  notification center) reworded. `tools/update-airdrop-pins` deleted.
+- **One-time cleanup in the shell** (`Modules._removeAirdrop`, flag
+  `state.airdropRemoved`, already true in the seed): removes `airdrop`
+  widgets from `bar.widgets` (also inside groups), the `airdrop` section and
+  `state.airdropWidget`, and, through one detached `bash`, what omdrop set
+  up in the home folder: disables `airdrop-receiver.service` (user), removes
+  `~/.config/airdrop`, `~/.config/omdrop`, the unit and its drop-ins,
+  `~/.omdrop` (the AirDrop identity), the `~/.local/bin/omdrop` link (only if
+  it points at an omdrop), `netmojo.omdrop-links.desktop`, the
+  `netmojo.omdrop-webloc.xml` MIME type and its `mimeapps.list` entries
+  (other associations on the same line kept), `~/.cache/omdrop` and the
+  Arch build checkouts. Received files are kept.
+- **Arch `install.sh`.** No AirDrop packages (`git base-devel hostapd
+  libheif python-libarchive-c keyutils` no longer requested; already
+  installed ones are left: other software may use them). The AirDrop section
+  is now a removal, run only when something is left: stops a radio still
+  up, `pacman -Rns omdrop-owl` only if this installer built it (commit
+  marker), removes the plugin, `/usr/local/bin/omdrop` (only our link), the
+  compat helper, `/etc/omdrop`, the ufw rule or the firewalld rich rule
+  (TCP 8771, link-local). `deploy_trees` deletes the old AirDrop files from
+  `~/.config/vexyon` and their `~/.local/bin` links (`cp -r` never deletes).
+  Header and summary lines updated.
+- **NixOS.** `flake.nix` loses the `omdrop-owl` input and the `omdrop`
+  package; `nix/omdrop.nix` deleted; `nix/module.nix` takes `{ self }`, no
+  longer imports omdrop-owl's module, installs omdrop or sets
+  `services.omdrop-owl.enable`. The setuid pkexec wrapper stays (Settings →
+  Modules uses it). `modules-gating` now asserts nothing of AirDrop is left
+  (no command, polkit action, NetworkManager `awdl` rule, port 8771 in the
+  firewall script).
+- READMEs (both: features, installer/module lists, module table, NixOS
+  options and notes), AGENTS.md (module list, `Modules.*On`), CHANGELOG
+  (AirDrop's Unreleased entries out — it was never in a release — and one
+  Removed entry).
+
+### Verified
+
+- NixOS package built from the flake with only `nixpkgs` as input (26.05
+  channel 15079.0dc498bfe49b; GitHub's API is closed to this session, so the
+  input was overridden with the channel tarball): no AirDrop file in it.
+- Full NixOS evaluation with the module and the firewall on:
+  `allowedTCPPorts = []`, `allowedUDPPorts = []`, no per-interface ports,
+  NetworkManager `unmanaged = []`, no omdrop/owl package; `toplevel`
+  evaluates.
+- `install.sh`: `bash -n`; shellcheck (warning level) only the existing
+  SC2154 note, as before. The removal ran in this container against the
+  files and ufw rule the old installer left (fake `pacman`/`ufw`): package
+  removed, rule deleted, files and link gone, `/usr/local/lib/vexyon/plugins`
+  removed; a second check finds nothing, so the step is skipped.
+- Lab (headless sway, Quickshell 0.3.0 from nixpkgs, this tree's QML) with a
+  `shell.json` and home folder as AirDrop left them: the shell loads with no
+  QML errors; the cleanup removed every omdrop path, kept
+  `Descargas/IMG_0001.HEIC`, another `~/.local/bin` link and another
+  `.desktop`; `mimeapps.list` lost only omdrop's entries; `shell.json` lost
+  the two `airdrop` widgets (one inside a group), the `airdrop` section and
+  `state.airdropWidget`, and got `state.airdropRemoved`. (The first run
+  showed the `sed` failing on `[^[=]`, an equivalence class; fixed to
+  `[^=[]` and run again.) Settings shows no AirDrop section.
+- I18n checker: 0 missing; shared files byte-identical except the allowed
+  platform files.
+- `modules-gating` (NixOS VM, no KVM): passed, 490 s, with the new checks
+  that no omdrop command, polkit action, NetworkManager `awdl` rule or
+  port 8771 is left. A first run died on the fourth boot inside QEMU
+  (`iotlb_to_section` assertion while the kernel probed PCI, an emulator
+  fault under TCG); the AirDrop checks and three boots had passed. Re-run
+  once: passed.
+
+### Not verified
+
+- On the owner's machines: neither `install.sh` on Arch nor the rebuild on
+  NixOS ran there. `systemctl --user disable` of the receiver could not run
+  in the lab (no user manager); only the files were checked.
+- A radio still visible at the moment of updating on NixOS: the rebuild
+  removes omdrop-owl but does not stop a running helper; it goes at the next
+  reboot.
+
 ## Session (VM manager, phase 4, first part): snapshot tree, linked clones, disk tools, USB filters, recording, the limits said in Settings
 
 ### Why

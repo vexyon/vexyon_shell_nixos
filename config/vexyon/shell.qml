@@ -33,7 +33,7 @@ ShellRoot {
             Config.set(section, key, v);
         }
         // El gestor de archivos como selector de ficheros del sistema: lo pide
-        // `vexyon-pick` (portal xdg, AirDrop, scripts), que espera la respuesta
+        // `vexyon-pick` (portal xdg, scripts), que espera la respuesta
         // en su FIFO (services/FilePicker.qml).
         function pick(id: string, options: string): void {
             if (!FilePicker.validId(id)) return;
@@ -195,12 +195,6 @@ ShellRoot {
     LazyLoader {
         active: Panels.recorder && Modules.recorderOn
         RecorderPanel {}
-    }
-    // AirDrop: el panel solo existe mientras está abierto, y nunca con el
-    // módulo apagado (Modules.airdropOn, no el singleton AirDrop).
-    LazyLoader {
-        active: Panels.airdropPanel && Modules.airdropOn
-        AirDropPanel {}
     }
     ScreenshotOverlay {}
     MonitorRevertDialog {}

@@ -18,17 +18,16 @@ import qs.services
 //               what the next boot will run (`desired`). The UI follows
 //               `active` until the restart: turning a module off never pulls
 //               a running VM or a connected headset out from under the user.
-//   * session — no service at all (screen recording, AirDrop). Stored in
+//   * session — no service at all (screen recording). Stored in
 //               shell.json, applies at once.
 //
 //  Cost: ONE short `vexyon-modules status` run when the shell starts, and
 //  again only after a change or when Settings → Modules opens. No timer, no
 //  watcher, no daemon.
 //
-//  ⚠️ Feature singletons (Vm, Recorder, AirDrop) stay lazy: everything that
-//  must not build them while a module is off asks HERE (`vmOn`, `recorderOn`,
-//  `airdropOn`), never `Vm.enabled` / `Recorder.enabled` / `AirDrop.*` —
-//  asking those would create them.
+//  ⚠️ Feature singletons (Vm, Recorder) stay lazy: everything that must not
+//  build them while a module is off asks HERE (`vmOn`, `recorderOn`), never
+//  `Vm.enabled` / `Recorder.enabled` — asking those would create them.
 //
 //  Fail-open, like the boot gating: if the helper is missing or broken, a
 //  system module reads as on, exactly as before modules existed.
@@ -48,10 +47,7 @@ Singleton {
           desc: "Headphones, keyboards, mice and other Bluetooth devices, and the Bluetooth controls in the panels. Turning it off stops the Bluetooth service at boot; paired devices are remembered." },
         { id: "recorder", scope: "session", icon: Icons.record, page: "recording",
           name: "Screen recording",
-          desc: "The screen recorder and its bar indicator. Nothing of it runs until you record." },
-        { id: "airdrop", scope: "session", icon: Icons.airdrop, page: "airdrop",
-          name: "AirDrop",
-          desc: "Send and receive files with nearby iPhones, iPads and Macs, and its bar button. Nothing of it runs until you turn it on." }
+          desc: "The screen recorder and its bar indicator. Nothing of it runs until you record." }
     ]
 
     function meta(id) {
@@ -84,13 +80,11 @@ Singleton {
     // Default ON: new installs get every module; an older shell.json keeps the
     // value it already has.
     readonly property bool recorderOn: Config.ready && Config.get("recording", "enabled", true) === true
-    readonly property bool airdropOn: Config.ready && Config.get("airdrop", "enabled", true) === true
 
     // On THIS session. Before the first answer a system module reads as off,
     // so nothing optional is built just to be torn down a moment later.
     function active(id) {
         if (id === "recorder") return root.recorderOn;
-        if (id === "airdrop") return root.airdropOn;
         if (!root.ready) return false;
         var s = root.sys[id];
         return s ? s.applied : true;
@@ -98,7 +92,6 @@ Singleton {
     // What the next boot (system) or this session (session) will have.
     function desired(id) {
         if (id === "recorder") return root.recorderOn;
-        if (id === "airdrop") return root.airdropOn;
         var s = root.sys[id];
         return s ? s.desired : true;
     }
@@ -127,18 +120,6 @@ Singleton {
                 WidgetRegistry.addWidgetAt("right", "recorder", 0);
             return;
         }
-        if (id === "airdrop") {
-            Config.set("airdrop", "enabled", on === true);
-            // On: its bar button comes back (put back if it was removed; the
-            // widget manager moves or removes it like any other). Off: the bar
-            // stops drawing it (WidgetRegistry.barSection), and if this
-            // computer is visible right now, the radio and the receiver stop
-            // — nothing of a module that is off keeps running.
-            if (on) root.addAirdropWidget();
-            else Quickshell.execDetached(["bash", "-c",
-                "[ -e /sys/class/net/awdl0 ] && exec bash \"$0\" off --force", root.airdropBin]);
-            return;
-        }
         if (root.scopeOf(id) !== "system") return;
         root.busy = id;
         root.busyTo = on === true;
@@ -147,27 +128,51 @@ Singleton {
         setProc.running = true;
     }
 
-    // AirDrop's bar button, beside the notifications if they are on the bar.
-    function addAirdropWidget() {
-        if (WidgetRegistry.hasWidget("airdrop")) return;
-        var right = WidgetRegistry.section("right"), at = 0;
-        for (var i = 0; i < right.length; i++) if (right[i].type === "notifications") { at = i; break; }
-        WidgetRegistry.addWidgetAt("right", "airdrop", at);
-    }
-    readonly property string airdropBin: root.bin.replace(/vexyon-modules$/, "vexyon-airdrop")
-
-    // Once per shell.json: configs from before AirDrop existed get its bar
-    // button too (the module is on by default; new configs have it in the
-    // seed). Never again: a button the user removed stays removed.
-    // (callLater: writing shell.json from inside the binding's own change
-    // handler would re-evaluate it mid-change.)
-    readonly property bool _airdropSeedDue: Config.ready && Config.get("state", "airdropWidget", false) !== true
-    on_AirdropSeedDueChanged: if (_airdropSeedDue) Qt.callLater(root._seedAirdrop)
-    Component.onCompleted: if (_airdropSeedDue) Qt.callLater(root._seedAirdrop)
-    function _seedAirdrop() {
-        if (Config.get("state", "airdropWidget", false) === true) return;
-        if (root.airdropOn) root.addAirdropWidget();
-        Config.set("state", "airdropWidget", true);
+    // AirDrop was removed. Once per shell.json, what it left goes too: its bar
+    // button, its section of shell.json, and what omdrop set up in the home
+    // folder — the receiver's user service, its settings, this computer's
+    // AirDrop identity (~/.omdrop), the `omdrop` link, its link-file handler
+    // and file types, its caches and the Arch installer's build checkouts.
+    // Received files stay where they are. The system side goes with the update
+    // itself (Arch: install.sh; NixOS: the rebuild). (callLater: writing
+    // shell.json from inside the binding's own change handler would
+    // re-evaluate it mid-change.)
+    readonly property bool _airdropGoneDue: Config.ready && Config.get("state", "airdropRemoved", false) !== true
+    on_AirdropGoneDueChanged: if (_airdropGoneDue) Qt.callLater(root._removeAirdrop)
+    Component.onCompleted: if (_airdropGoneDue) Qt.callLater(root._removeAirdrop)
+    function _removeAirdrop() {
+        if (Config.get("state", "airdropRemoved", false) === true) return;
+        var w = Config.get("bar", "widgets", null);
+        if (w) {
+            w = JSON.parse(JSON.stringify(w));
+            var notAirdrop = function(e) { return e.type !== "airdrop"; };
+            for (var sec in w) {
+                if (!Array.isArray(w[sec])) continue;
+                w[sec] = w[sec].filter(notAirdrop);
+                for (var i = 0; i < w[sec].length; i++)
+                    if (w[sec][i].type === "group" && w[sec][i].children)
+                        w[sec][i].children = w[sec][i].children.filter(notAirdrop);
+            }
+            Config.set("bar", "widgets", w);
+        }
+        if (Config.get("airdrop", undefined, null) !== null) Config.setSection("airdrop", undefined);
+        if (Config.get("state", "airdropWidget", null) !== null) Config.set("state", "airdropWidget", undefined);
+        Quickshell.execDetached(["bash", "-c",
+            'u=airdrop-receiver.service; c="${XDG_CONFIG_HOME:-$HOME/.config}"; ' +
+            'd="${XDG_DATA_HOME:-$HOME/.local/share}"; k="${XDG_CACHE_HOME:-$HOME/.cache}"; ' +
+            'systemctl --user disable --now "$u" >/dev/null 2>&1; ' +
+            'rm -rf "$c/airdrop" "$c/omdrop" "$c/systemd/user/$u" "$c/systemd/user/$u.d" "$HOME/.omdrop" ' +
+                '"$k/omdrop" "$k/vexyon/omdrop-owl" "$k/vexyon/omdrop-plugin"; ' +
+            'l="${XDG_BIN_HOME:-$HOME/.local/bin}/omdrop"; ' +
+            'case "$(readlink "$l" 2>/dev/null)" in *omdrop*) rm -f "$l";; esac; ' +
+            'rm -f "$d/applications/netmojo.omdrop-links.desktop" "$d/mime/packages/netmojo.omdrop-webloc.xml"; ' +
+            '[ -f "$c/mimeapps.list" ] && sed -i -e "s/netmojo\\.omdrop-links\\.desktop;\\?//g" ' +
+                '-e "/^[^=[]*=$/d" "$c/mimeapps.list"; ' +
+            'command -v update-desktop-database >/dev/null && update-desktop-database "$d/applications" >/dev/null 2>&1; ' +
+            '[ -d "$d/mime/packages" ] && command -v update-mime-database >/dev/null && update-mime-database "$d/mime" >/dev/null 2>&1; ' +
+            'systemctl --user daemon-reload >/dev/null 2>&1; true'
+        ]);
+        Config.set("state", "airdropRemoved", true);
     }
 
     function refresh() {

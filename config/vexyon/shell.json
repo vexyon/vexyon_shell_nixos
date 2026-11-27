@@ -7,7 +7,8 @@
     "avatar": ""
   },
   "state": {
-    "firstRun": true
+    "firstRun": true,
+    "airdropRemoved": true
   },
   "appearance": {
     "cornerRadius": 12,
@@ -88,10 +89,6 @@
         {
           "type": "memory",
           "id": "memory-a"
-        },
-        {
-          "type": "airdrop",
-          "id": "airdrop-a"
         },
         {
           "type": "notifications",
@@ -571,9 +568,5 @@
   "virtualization": {},
   "recording": {
     "enabled": true
-  },
-  "airdrop": {
-    "enabled": true,
-    "minutes": 10
   }
 }

@@ -3,16 +3,8 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
-  # AirDrop's radio (Settings → Modules → AirDrop): AWDL through OWL on Wi-Fi
-  # cards without Apple's chip. Pinned to a commit (this repo keeps no
-  # flake.lock), built with this flake's nixpkgs.
-  inputs.omdrop-owl = {
-    url = "github:t4t5/omdrop-owl/8213aee9f018ffd78a3fc71863a364fcddd938cd"; # release 0.3.0
-    inputs.nixpkgs.follows = "nixpkgs";
-  };
-
   outputs =
-    { self, nixpkgs, omdrop-owl }:
+    { self, nixpkgs }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (s: f nixpkgs.legacyPackages.${s});
@@ -20,13 +12,11 @@
     {
       packages = forAllSystems (pkgs: rec {
         vexyon-shell = pkgs.callPackage ./nix/package.nix { };
-        # AirDrop: the omdrop command and receiver (the module installs it).
-        omdrop = pkgs.callPackage ./nix/omdrop.nix { vexyon = vexyon-shell; };
         default = vexyon-shell;
       });
 
       nixosModules = {
-        vexyon = import ./nix/module.nix { inherit self omdrop-owl; };
+        vexyon = import ./nix/module.nix { inherit self; };
         default = self.nixosModules.vexyon;
       };
 
