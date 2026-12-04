@@ -95,6 +95,19 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
 
 ### Fixed
 
+- **VM manager: a deleted VM kept its name taken** ("A VM with that name
+  already exists"). Deleting ran `virsh undefine --nvram`, which libvirt
+  refuses for a VM with checkpoints (and, on older versions, other attached
+  state); the error left the VM defined. Now the definition goes with
+  everything attached to it (saved state, snapshots, checkpoints, UEFI
+  varstore, TPM state; options an older libvirt lacks are dropped one by
+  one), and the manager checks the VM is really gone, saying so if not.
+  Its disks are deleted by path in whatever pool they are in (before: only
+  `default`), except one another VM uses or a linked clone is based on,
+  which is kept with a note. Creating a VM whose disk name is already taken
+  by a leftover volume now uses `<name>-2.qcow2` instead of failing, and
+  leaves that volume alone.
+
 - **Theme switcher (Super+Alt+T) lagged when an arrow key was held.** The
   list scrolled with ListView's default follow animation (about half a row
   per key repeat), so the selection left the view and the list kept moving

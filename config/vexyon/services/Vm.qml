@@ -461,6 +461,11 @@ Singleton {
         // errores de QEMU/libvirt traducidos a lo que el usuario puede hacer.
         if (t.indexOf("@@SAVED") !== -1)
             return I18n.t("This VM has a saved state. Start it normally (or discard the saved state) before starting it with 3D acceleration.");
+        // Borrar: libvirt se quedó con la VM. Lo que dijo virsh va detrás.
+        if (t.indexOf("@@STILLDEFINED") !== -1) {
+            var why = t.split("\n").filter(function(l) { return l.indexOf("@@") !== 0 && l.trim() !== ""; }).join("\n");
+            return I18n.t("The VM could not be deleted: libvirt still has it, so its name stays taken.") + (why !== "" ? "\n\n" + why : "");
+        }
         if (t.indexOf("@@HASSNAP") !== -1)
             return I18n.t("This VM has snapshots. They live inside its disk file, so this cannot be done without losing them. Delete its snapshots first, or make a full clone.");
         if (t.indexOf("@@NOTOFF") !== -1)
@@ -618,9 +623,17 @@ Singleton {
     function resume(name)     { root.run("resume",   "$V resume "   + q(name)); }
     function reset_(name)     { root.run("reset",    "$V reset "    + q(name)); }
 
-    // Borrar = apagar a lo bruto si sigue viva, quitar snapshots y el estado
-    // guardado (si no, `undefine` se niega), y borrar el disco solo si se pide.
-    // --nvram limpia el varstore de UEFI; sin él undefine falla en VMs EFI.
+    // Borrar = apagar a lo bruto si sigue viva, borrar sus discos si se pide y
+    // quitar la definición CON TODO lo que cuelga de ella: estado guardado,
+    // instantáneas, checkpoints, el varstore de UEFI (--nvram) y el estado del
+    // TPM (--tpm). Antes era `undefine --nvram` a secas: con checkpoints o un
+    // estado guardado libvirt se negaba, la VM seguía definida y su nombre
+    // quedaba ocupado ("Ya existe una VM con ese nombre") aunque se hubiera
+    // borrado desde aquí. Las opciones que un libvirt más viejo no conozca se
+    // van quitando, y al final se COMPRUEBA que la VM ya no está.
+    // Discos: por su ruta, en el pool que sea (antes solo `default`), salvo
+    // el que use otra VM o sea la base de un clon enlazado (_usedElsewhere):
+    // ese se queda y se avisa.
     function remove(name, alsoDisks) {
         root.run("delete",
             "$V destroy " + q(name) + " >/dev/null 2>&1; " +
@@ -628,10 +641,20 @@ Singleton {
               "[ -n \"$s\" ] && $V snapshot-delete " + q(name) + " --snapshotname \"$s\" --metadata >/dev/null 2>&1; done; " +
             "$V managedsave-remove " + q(name) + " >/dev/null 2>&1; " +
             (alsoDisks
-              ? "$V domblklist " + q(name) + " --details 2>/dev/null | awk '$1==\"file\" && $2==\"disk\" {print $4}' | while read -r d; do " +
-                "[ -n \"$d\" ] && $V vol-delete --pool default \"$(basename \"$d\")\" >/dev/null 2>&1; done; "
+              ? "$V pool-refresh default >/dev/null 2>&1; " +
+                "$V domblklist " + q(name) + " --details 2>/dev/null | awk '$1==\"file\" && $2==\"disk\" {print $4}' | while IFS= read -r p; do " +
+                "[ -n \"$p\" ] || continue; " +
+                "if " + root._usedElsewhereSh(name, "\"$p\"", "\"<path>$p</path>\"") + "; then " +
+                  "printf '@@WARN %s\\t%s\\n' 'Kept a disk another VM uses:' \"$p\" >&2; " +
+                "else $V vol-delete \"$p\" >/dev/null 2>&1 || " +
+                  "printf '@@WARN %s\\t%s\\n' 'Could not delete the disk:' \"$p\" >&2; fi; done; "
               : "") +
-            "$V undefine " + q(name) + " --nvram");
+            "U=" + q(name) + "; " +
+            "$V undefine \"$U\" --managed-save --snapshots-metadata --checkpoints-metadata --nvram --tpm >/dev/null 2>&1 || " +
+            "$V undefine \"$U\" --managed-save --snapshots-metadata --checkpoints-metadata --nvram >/dev/null 2>&1 || " +
+            "$V undefine \"$U\" --managed-save --snapshots-metadata --nvram >/dev/null 2>&1 || " +
+            "$V undefine \"$U\" --nvram >/dev/null; " +
+            "$V dominfo \"$U\" >/dev/null 2>&1 && { echo @@STILLDEFINED >&2; exit 1; }; :");
     }
 
     // ---- ajustes en caliente / persistentes --------------------------------
@@ -833,11 +856,17 @@ Singleton {
     //  BASE (clon enlazado: el disco diferencial lo nombra en su cabecera, y
     //  `domblklist` no lo enseña). Si sí, no se borra. Sale con 0 = en uso.
     function _usedElsewhere(name, path) {
-        return "{ for d in $($V list --all --name 2>/dev/null); do [ \"$d\" = " + q(name) + " ] && continue; " +
-               "$V domblklist --inactive \"$d\" 2>/dev/null | awk 'NR>2 {print $2}' | grep -qxF " + q(path) + " && exit 0; done; " +
+        return root._usedElsewhereSh(name, q(path), q("<path>" + path + "</path>"));
+    }
+    //  Lo mismo con la ruta en una variable del shell (remove(): un bucle
+    //  sobre los discos de la VM). Las dos palabras llegan ya entrecomilladas.
+    //  Subshell: su `exit` no corta el script de quien lo llama.
+    function _usedElsewhereSh(name, pathWord, tagWord) {
+        return "( for d in $($V list --all --name 2>/dev/null); do [ \"$d\" = " + q(name) + " ] && continue; " +
+               "$V domblklist --inactive \"$d\" 2>/dev/null | awk 'NR>2 {print $2}' | grep -qxF " + pathWord + " && exit 0; done; " +
                "for v in $($V vol-list default 2>/dev/null | awk 'NR>2 && NF {print $1}'); do " +
                "$V vol-dumpxml --pool default \"$v\" 2>/dev/null | sed -n '/<backingStore>/,/<\\/backingStore>/p' | " +
-               "grep -qF " + q("<path>" + path + "</path>") + " && exit 0; done; exit 1; }";
+               "grep -qF " + tagWord + " && exit 0; done; exit 1 )";
     }
     //  Agrandar. Nunca encoger: sin --shrink libvirt se niega a reducir. Con
     //  la VM encendida, blockresize (el invitado ve el disco más grande al
@@ -2104,8 +2133,9 @@ Singleton {
         // La ISO del asistente pasa por la misma expansión que el resto: sin
         // esto una `~/algo.iso` acababa LITERAL en el XML del dominio.
         o.iso = root.expandPath(o.iso);
-        var disk = "/var/lib/libvirt/images/" + o.name + ".qcow2";
-        var xml = root.domainXml(o, disk);
+        // La ruta del disco la decide el shell (vol-path) y entra en el XML
+        // por este marcador: ver abajo.
+        var xml = root.domainXml(o, "@@VEXYONDISK@@");
         // El XML viaja por stdin de `cat` a un temporal del propio bash: así no
         // hay que escribir un fichero desde QML ni escapar el XML en la línea.
         root.run("create",
@@ -2118,17 +2148,23 @@ Singleton {
             (o.network === "none" || o.netMode === "private" || o.netMode === "bridged" ? "" :
               "$V net-info " + q(o.network) + " >/dev/null 2>&1 && " +
               "{ $V net-start " + q(o.network) + " >/dev/null 2>&1; $V net-autostart " + q(o.network) + " >/dev/null 2>&1; }; ") +
-            // disco
+            // disco: <nombre>.qcow2, o <nombre>-2.qcow2… si ya hay un volumen
+            // con ese nombre (lo dejó otra herramienta, o un borrado antiguo
+            // que no pudo con él). Ese volumen no se toca: puede tener datos.
             (o.iso === "" ? "" : root.pathGuard(o.iso)) +
-            "$V vol-create-as default " + q(o.name + ".qcow2") + " " + Math.max(1, o.diskGb) + "G --format qcow2 || exit 1; " +
+            "VOL=" + q(o.name + ".qcow2") + "; n=2; " +
+            "while $V vol-info --pool default \"$VOL\" >/dev/null 2>&1; do VOL=" + q(o.name) + "\"-$n.qcow2\"; n=$((n+1)); done; " +
+            "$V vol-create-as default \"$VOL\" " + Math.max(1, o.diskGb) + "G --format qcow2 || exit 1; " +
+            "DISK=$($V vol-path --pool default \"$VOL\") || exit 1; " +
             // dominio
             "t=$(mktemp) || exit 1; cat > \"$t\" <<'VEXYONXML'\n" + xml + "\nVEXYONXML\n" +
+            "sed -i \"s|@@VEXYONDISK@@|$DISK|g\" \"$t\"; " +
             // Si libvirt rechaza el XML (p. ej. no hay firmware UEFI), el disco
             // recién creado se borra: lo acaba de crear ESTA llamada (si ya
             // existía, vol-create-as falló arriba y nunca se llega aquí), y sin
             // borrarlo el reintento con el mismo nombre choca con "ya existe".
             "$V define \"$t\"; rc=$?; rm -f \"$t\"; " +
-            "[ $rc -eq 0 ] || $V vol-delete --pool default " + q(o.name + ".qcow2") + " >/dev/null 2>&1; exit $rc");
+            "[ $rc -eq 0 ] || $V vol-delete --pool default \"$VOL\" >/dev/null 2>&1; exit $rc");
     }
 
     // ---- qué invitado se va a instalar --------------------------------------

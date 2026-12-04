@@ -20,6 +20,59 @@ VEXYON OUT-OF-THE-BOX POLICY Every Vexyon feature must ship together with all re
 
 PERMANENT POLICY: If Vexyon's installation changes, its GitHub README.md MUST be updated in the same development task. No exceptions.
 
+## Session (VM manager): deleting a VM frees its name
+
+### Why
+
+The owner deleted a VM ("Kali-2026.3_full") and could not create another
+with the same name: "A VM with that name already exists."
+
+### Root cause
+
+`Vm.remove()` ended with `virsh undefine <name> --nvram`. libvirt refuses
+that for a VM with checkpoints ("cannot delete inactive domain with 1
+checkpoints", reproduced on libvirt 12.2), the error left the VM defined,
+and `nameTaken()` reads `virsh list --all`. Disks were deleted only by
+basename in pool `default`.
+
+### What changed (`services/Vm.qml`, shared)
+
+- `remove()`: `undefine --managed-save --snapshots-metadata
+  --checkpoints-metadata --nvram --tpm`, falling back to fewer options for
+  an older libvirt, then `dominfo`: if the VM is still there,
+  `@@STILLDEFINED` → "The VM could not be deleted: libvirt still has it, so
+  its name stays taken." plus virsh's own error. Disks: `pool-refresh
+  default`, then `vol-delete <path>` (any pool), except a disk another VM
+  uses or that is the base of a linked clone (`_usedElsewhereSh`, the old
+  `_usedElsewhere` now built on it) — kept, with a note.
+- `createVm()`: the disk volume is `<name>.qcow2`, or `<name>-2.qcow2`… when
+  that name is taken by a leftover volume (left untouched); its real path
+  (`vol-path`) goes into the XML through a placeholder.
+- Spanish for the three new messages.
+
+### Verified (container: libvirtd 12.2 from nixpkgs as root, QEMU without
+KVM; this tree's Vm.qml under Quickshell 0.3.0 offscreen with an IPC
+harness; lab copy only: `enabled: true` and `type='qemu'`)
+
+- Old behaviour reproduced: a VM with a checkpoint → `undefine --nvram`
+  fails, VM stays.
+- New `remove()` on that VM: gone, disk deleted, `nameTaken` false; a new
+  VM with the same name created fine.
+- Leftover `Orphan.qcow2` (with data) + create "Orphan": disk
+  `Orphan-2.qcow2`, the leftover untouched.
+- "Base" whose disk backs a linked clone volume: VM deleted, `Base.qcow2`
+  kept, note "Kept a disk another VM uses: …".
+- A failed define (no KVM) still deletes the volume it had just created.
+- I18n 0 missing; shared files byte-identical.
+
+### Not verified
+
+- On the owner's machine. Their "Kali-2026.3_full" may still be defined:
+  deleting it again with this version removes it (or says exactly why
+  not).
+- UEFI + TPM VMs in the container (no firmware descriptors / swtpm set
+  up); `--nvram --tpm` are standard virsh options on libvirt 12.
+
 ## Session: AirDrop removed — nothing of it left, no port open to the outside
 
 ### Why

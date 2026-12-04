@@ -1644,7 +1644,11 @@ Singleton {
             "This drive holds active swap space.": "Esta unidad contiene espacio de intercambio (swap) en uso.",
             "udisks did not say which partition it created.": "udisks no ha dicho qué partición ha creado.",
             // Ajustes → Pantallas
-            "At least one monitor has to stay on.": "Al menos un monitor tiene que quedarse encendido."
+            "At least one monitor has to stay on.": "Al menos un monitor tiene que quedarse encendido.",
+            // Gestor de VMs: borrar una VM del todo
+            "The VM could not be deleted: libvirt still has it, so its name stays taken.": "No se pudo borrar la VM: libvirt la sigue teniendo, así que su nombre sigue ocupado.",
+            "Kept a disk another VM uses:": "Se ha conservado un disco que usa otra VM:",
+            "Could not delete the disk:": "No se pudo borrar el disco:"
         }
     })
 }
