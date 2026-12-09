@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Dialogs
 import Quickshell
 import Quickshell.Io
 import qs.services
@@ -441,8 +440,8 @@ FloatingWindow {
         property bool numeric: false
         property bool valid: true
         // "" = campo normal; "file"/"folder"/"save" añaden un botón de examinar
-        // que abre el MISMO tipo de diálogo que ya usa Ajustes para el avatar
-        // (QtQuick.Dialogs), no un selector propio.
+        // que abre el gestor de archivos de Vexyon como selector
+        // (FilePicker.ask), el mismo que usan las apps por el portal.
         property string pick: ""
         // Qué tipo de fichero busca este campo: "iso" | "disk" | "ova" | "xml".
         // Solo sirve para acotar lo que enseña el selector; el campo se sigue
@@ -530,26 +529,26 @@ FloatingWindow {
         }
     }
 
+    //  Empieza donde apunta el campo (su carpeta, o él mismo si es una
+    //  carpeta); vacío, en la carpeta personal. Guardar propone el nombre que
+    //  ya tenga escrito.
     function openPicker(field) {
         vm.pickTarget = field;
-        if (field.pick === "folder") { folderPicker.open(); return; }
-        filePicker.nameFilters = vm.pickFilters(field.pickKind);
-        filePicker.fileMode = field.pick === "save" ? FileDialog.SaveFile : FileDialog.OpenFile;
-        filePicker.open();
-    }
-    function urlToPath(u) {
-        var s = decodeURIComponent(String(u));
-        return s.indexOf("file://") === 0 ? s.slice(7) : s;
-    }
-    FileDialog {
-        id: filePicker
-        title: I18n.t("Choose a file")
-        onAccepted: if (vm.pickTarget) vm.pickTarget.text = vm.urlToPath(selectedFile)
-    }
-    FolderDialog {
-        id: folderPicker
-        title: I18n.t("Choose a folder")
-        onAccepted: if (vm.pickTarget) vm.pickTarget.text = vm.urlToPath(selectedFolder)
+        var cur = Vm.expandPath(String(field.text || "").trim());
+        var abs = cur.charAt(0) === "/";
+        var mode = field.pick === "folder" ? "folder" : field.pick === "save" ? "save" : "file";
+        var dir = !abs ? Quickshell.env("HOME")
+                : mode === "folder" ? cur : cur.substring(0, cur.lastIndexOf("/")) || "/";
+        FilePicker.ask({
+            mode: mode,
+            dir: dir,
+            title: mode === "folder" ? "Choose a folder" : "Choose a file",
+            name: mode === "save" && abs ? cur.substring(cur.lastIndexOf("/") + 1) : "",
+            filters: mode === "folder" ? [] : FilePicker.filtersFrom(vm.pickFilters(field.pickKind))
+        }, function(paths) {
+            // el campo puede haberse ido (diálogo cerrado) mientras se elegía
+            if (paths && vm.pickTarget === field) { try { field.text = paths[0]; } catch (e) {} }
+        });
     }
     IntValidator { id: intVal; bottom: 1; top: 999999 }
 

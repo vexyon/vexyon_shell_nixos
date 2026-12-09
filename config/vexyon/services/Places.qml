@@ -97,7 +97,10 @@ Singleton {
     //  only if the sidebar was ever loaded.
     Connections {
         target: I18n
-        function onLangChanged() { if (root.ready) root.refresh(); }
+        function onLangChanged() {
+            if (Config.get("state", "userDirsInit", false) === true) root.syncUserDirs();
+            if (root.ready) root.refresh();
+        }
     }
 
     function refresh() {
@@ -167,4 +170,12 @@ Singleton {
             if (root.ready) root.refresh();
         });
     }
+
+    //  After that, user-dirs.dirs follows the shell's language for the
+    //  default folders the user deleted (the helper's user-dirs-sync): an
+    //  English shell whose file still said "$HOME/Documentos" let any app
+    //  that saves to Documents bring ~/Documentos back. Folders that exist and
+    //  paths the user chose are left alone; nothing is created here. Once at
+    //  start and on a language change.
+    function syncUserDirs() { FmHelper.run(["user-dirs-sync", I18n.lang], function() {}); }
 }

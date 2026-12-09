@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Dialogs
 import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
@@ -939,7 +938,14 @@ FloatingWindow {
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 onClicked: function(m) {
                                     if (m.button === Qt.RightButton) Profile.clearAvatar();
-                                    else avatarPicker.open();
+                                    else FilePicker.ask({
+                                        mode: "file",
+                                        title: "Choose profile photo",
+                                        filters: FilePicker.filtersFrom([I18n.t("Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)")])
+                                    }, function(paths) {
+                                        // como URL codificada: Profile.toPath la decodifica
+                                        if (paths) Profile.setAvatar("file://" + encodeURI(paths[0]));
+                                    });
                                 }
                             }
                         }
@@ -971,13 +977,6 @@ FloatingWindow {
                         }
                     }
 
-                    // selector de foto de perfil (portal xdg / QtQuick.Dialogs)
-                    FileDialog {
-                        id: avatarPicker
-                        title: I18n.t("Choose profile photo")
-                        nameFilters: [I18n.t("Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)")]
-                        onAccepted: Profile.setAvatar(selectedFile)
-                    }
 
                     // search
                     Rectangle {

@@ -58,6 +58,11 @@ ShellRoot {
         && Config.get("state", "firstRun", true) === false
         && Config.get("state", "userDirsInit", false) !== true
     on_UserDirsDueChanged: if (_userDirsDue) Places.initUserDirs()
+    // Ya creadas: una vez por arranque, user-dirs.dirs sigue el idioma de la
+    // shell para las carpetas que el usuario borró (Places.syncUserDirs).
+    readonly property bool _userDirsSyncDue: Config.ready && Config.get("state", "userDirsInit", false) === true
+    property bool _userDirsSynced: false
+    on_UserDirsSyncDueChanged: if (_userDirsSyncDue && !_userDirsSynced) { _userDirsSynced = true; Places.syncUserDirs(); }
 
     // graphical-session.target, without which the desktop portal does not
     // start (file choosers, screen sharing): bin/vexyon-session explains it.
@@ -70,6 +75,7 @@ ShellRoot {
     Component.onCompleted: {
         Quickshell.execDetached(["bash", shell._sessionBin, "start"]);
         if (_userDirsDue) Places.initUserDirs();
+        if (_userDirsSyncDue && !_userDirsSynced) { _userDirsSynced = true; Places.syncUserDirs(); }
         console.log("[Vexyon] shell loaded. active theme:", Theme.activeId);
         // Touch Wallpaper so its singleton instantiates now -> startup restore
         // of the saved background runs (swww loses its image across relogin).
@@ -85,6 +91,15 @@ ShellRoot {
     GlobalShortcut { appid: "quickshell"; name: "screenshot";    onPressed: Panels.open("screenshot") }
     GlobalShortcut { appid: "quickshell"; name: "themeswitcher"; onPressed: Panels.toggleFallback("themeQuick") }
     GlobalShortcut { appid: "quickshell"; name: "calculator";    onPressed: Panels.toggle("calculator") }
+    // El mismo selector pedido desde dentro del shell (gestor de VMs,
+    // Ajustes): FilePicker.ask().
+    Connections {
+        target: FilePicker
+        function onRequested(id, options) {
+            var w = fmFactory.createObject(shell, Object.assign({ pickId: id }, options));
+            if (!w) FilePicker.reply(id, null);
+        }
+    }
     // Super+E: cada pulsación abre una instancia NUEVA e independiente del
     // gestor de archivos (se cierra con Super+Q; la instancia se autodestruye).
     Component { id: fmFactory; FileManager {} }

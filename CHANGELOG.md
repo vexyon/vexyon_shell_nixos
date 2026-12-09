@@ -95,6 +95,22 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
 
 ### Fixed
 
+- **The VM manager's *Browse* and the profile photo opened Qt's generic file
+  dialog.** They open the Vexyon file manager in pick mode now (the one apps
+  get through the portal): it starts in the folder the field points at, with
+  the field's file filters (disk images, ISO, OVA, XML) and Open / Save /
+  Select. New `FilePicker.ask()`: the same window, asked from inside the
+  shell, with no process and the answer to a callback.
+- **`~/Documentos` came back under an English shell.** `~/.config/user-dirs.dirs`
+  still named the Spanish default folders, so any app saving to Documents
+  (or `xdg-user-dirs-update`, where its `user-dirs.conf` was missing) made
+  them again after they were deleted. At each start and on a language
+  change, an entry naming the other language's default folder, when that
+  folder no longer exists, now names the shell language's one; existing
+  folders and paths the user chose are left alone, and nothing is created,
+  moved or deleted. `user-dirs.conf` with `enabled=False` is written if the
+  user has none.
+
 - **VM manager: a deleted VM kept its name taken** ("A VM with that name
   already exists"). Deleting ran `virsh undefine --nvram`, which libvirt
   refuses for a VM with checkpoints (and, on older versions, other attached

@@ -20,6 +20,69 @@ VEXYON OUT-OF-THE-BOX POLICY Every Vexyon feature must ship together with all re
 
 PERMANENT POLICY: If Vexyon's installation changes, its GitHub README.md MUST be updated in the same development task. No exceptions.
 
+## Session: the shell's own file pickers are the file manager; default folders follow the shell's language
+
+### Why
+
+The owner: the VM manager's ISO *Browse* opened a "cutre" default file
+dialog although Vexyon has its own file manager; and on the laptop, with the
+shell in English, `~/Documentos` kept appearing by itself after being
+deleted. Wanted: deleted default folders stay deleted; one recreated with
+the shell's name shows in the sidebar with its (changeable) symbol.
+
+### Root causes
+
+- `VmManager.qml` (Browse) and `Settings.qml` (profile photo) used
+  QtQuick.Dialogs `FileDialog`/`FolderDialog`, Qt's own dialog.
+- `~/.config/user-dirs.dirs` keeps the names of the language it was written
+  in. Under an English shell it still said `"$HOME/Documentos"`; apps that
+  save to the XDG documents folder create it, and `xdg-user-dirs-update`
+  (Arch runs it at every login) creates missing folders in the system's
+  language when `user-dirs.conf` is missing (checked in its 0.20 source:
+  `enabled=False` returns before anything). The sidebar itself already lists
+  the default folders by name in the shell's language, with their symbol.
+
+### What changed
+
+- `services/FilePicker.qml`: `ask(opts, cb)` — signal `requested(id,
+  options)`, which `shell.qml` answers with a file manager window in pick
+  mode, and `reply()` calls the callback for those ids instead of writing a
+  FIFO; `filtersFrom()` turns Qt name filters into the window's filters.
+- `VmManager.qml`: Browse uses it (start folder from the field, file filters
+  by field kind, save name kept); QtQuick.Dialogs gone. `Settings.qml`: the
+  profile photo too.
+- `bin/vexyon-fm-helper`: `user-dirs-sync en|es` — an entry naming the other
+  language's default folder whose folder is gone names this language's one;
+  existing folders and custom paths untouched; nothing created; the stale
+  header line "Vexyon never rewrites it." replaced; `user-dirs.conf`
+  (`enabled=False`) written if missing (`ensure_user_dirs_conf`, shared with
+  `user-dirs-init`). `Places.syncUserDirs()` runs it once per start
+  (`shell.qml`) and on a language change.
+- READMEs (file chooser and user folders), CHANGELOG.
+
+### Verified
+
+- `user-dirs-sync en` on a home with a Spanish file (`Escritorio` and
+  `Imágenes` present, `Documentos`/`Descargas`/`Plantillas` gone, `MUSIC` at
+  `$HOME/Work`): DOCUMENTS, DOWNLOAD, TEMPLATES → English, the others kept,
+  no folder created, conf written, second run changes nothing; `es` the
+  other way (`Videos` → `Vídeos` when absent).
+- Lab (headless sway, Quickshell 0.3.0, this tree): the shell loads with no
+  QML errors; with `user-dirs.dirs` at `Documentos` and an English shell it
+  became `Documents`, nothing created. `FilePicker.ask` as the VM manager
+  asks for an ISO: the file manager opened in pick mode in `~/ISO`, "Choose
+  a file", filter "Disk images" (a `.txt` hidden), Open/Cancel; the reply
+  reached the callback with the ISO path.
+- I18n 0 missing; shared files byte-identical.
+
+### Not verified
+
+- What exactly created `~/Documentos` on the owner's laptop (no access to
+  it): the two routes above are closed; a program that writes its own name
+  would not be.
+- The VM manager's and Settings' buttons were not clicked in the lab (the
+  same `FilePicker.ask` call was made over IPC).
+
 ## Session (VM manager): deleting a VM frees its name
 
 ### Why

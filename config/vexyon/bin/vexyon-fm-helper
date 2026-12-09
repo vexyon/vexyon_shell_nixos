@@ -12,6 +12,9 @@ resident except what the Wayland clipboard itself requires (see clip-set).
     [--lang en|es] places        standard folders + sidebar bookmarks
                                  (--lang goes before any command; default en)
     user-dirs-init en|es         create the user folders ONCE, in that language
+    user-dirs-sync en|es         point user-dirs.dirs at that language's folders
+                                 (only entries whose folder is gone; nothing
+                                 is created, moved or deleted)
     bm-add [--at N] PATH...      add sidebar bookmarks
     bm-remove PATH               remove a bookmark (the folder is never touched)
     bm-move PATH N               move a bookmark to position N
@@ -67,6 +70,14 @@ user already has (made by Vexyon before, or by another desktop) are left as
 they are. It also writes user-dirs.conf with enabled=False (unless the user
 has one), so xdg-user-dirs-update — run at login by some desktops and by
 Arch's xdg-user-dirs package — never recreates or renames them afterwards.
+
+`user-dirs-sync`, at every shell start and language change, keeps
+user-dirs.dirs on the shell's language for the folders the user deleted: an
+entry still naming the other language's default ("$HOME/Documentos" under an
+English shell) whose folder is gone names "$HOME/Documents" instead, so no app
+that saves to Documents brings ~/Documentos back. Folders that exist and paths
+the user chose are left alone; nothing is created, moved or deleted. It also
+writes the user-dirs.conf above if it is missing.
 
 Bookmarks live in $XDG_CONFIG_HOME/gtk-3.0/bookmarks, the file GTK file
 choosers, Nautilus, Thunar and Nemo already share. Lines Vexyon cannot show
@@ -450,8 +461,8 @@ def user_dirs_init(lang):
     created, shell_dirs = [], {}
     if not os.path.exists(USER_DIRS):
         names = USER_DIR_NAMES[lang]
-        lines = ["# Written once by Vexyon (shell language: %s). Edit freely:" % lang,
-                 "# Vexyon never rewrites it.", ""]
+        lines = ["# Written by Vexyon (shell language: %s). Edit freely: Vexyon only" % lang,
+                 "# repoints a default folder you deleted to the shell's language.", ""]
         for k in USER_DIR_ORDER:
             path = os.path.join(HOME, names[k])
             try:
@@ -471,12 +482,63 @@ def user_dirs_init(lang):
             except OSError:
                 continue
             shell_dirs[key] = "~/" + rel
+    ensure_user_dirs_conf()
+    out({"lang": lang, "created": created, "shellDirs": shell_dirs})
+
+
+def ensure_user_dirs_conf():
+    """xdg-user-dirs-update (run at login by the xdg-user-dirs package on
+    Arch, and by desktops' autostart) creates every missing folder in the
+    SYSTEM's language — a Spanish locale under an English shell gives
+    ~/Documentos. Off for this user, unless they wrote a user-dirs.conf."""
     if not os.path.exists(USER_DIRS_CONF):
         write_atomic(USER_DIRS_CONF,
                      b"# Vexyon: the user folders were created once; do not let\n"
                      b"# xdg-user-dirs-update recreate or rename them at login.\n"
                      b"enabled=False\n")
-    out({"lang": lang, "created": created, "shellDirs": shell_dirs})
+
+
+def user_dirs_sync(lang):
+    """user-dirs.dirs follows the shell's language for the folders the user
+    deleted. Apps read it to know where Documents or Downloads are, and the
+    ones that save there create the folder: an entry left at
+    "$HOME/Documentos" under an English shell brought ~/Documentos back after
+    the user deleted it. Such an entry — the OTHER language's default name,
+    whose folder no longer exists — now names this language's folder
+    (created by nobody here: it appears when the user or an app makes it, and
+    the sidebar shows it then). A folder that exists keeps its entry (it may
+    hold the user's files), and so does any path the user chose."""
+    lang = lang if lang in USER_DIR_NAMES else "en"
+    ensure_user_dirs_conf()
+    changed = []
+    try:
+        with open(USER_DIRS, encoding="utf-8", errors="surrogateescape") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        out({"changed": changed})
+        return
+    others = [l for l in USER_DIR_NAMES if l != lang]
+    for i, line in enumerate(lines):
+        m = USER_DIR_RE.match(line)
+        if not m or m.group(1) not in USER_DIR_NAMES[lang]:
+            continue
+        key, val = m.group(1), unescape_shell(m.group(2))
+        if not val.startswith("$HOME/"):
+            continue
+        name = val[len("$HOME/"):].rstrip("/")
+        want = USER_DIR_NAMES[lang][key]
+        if name == want or name not in [USER_DIR_NAMES[o][key] for o in others]:
+            continue
+        if os.path.isdir(os.path.join(HOME, name)):
+            continue
+        lines[i] = 'XDG_%s_DIR="$HOME/%s"' % (key, want)
+        changed.append(key)
+    if changed:
+        lines = ["# Vexyon only repoints a default folder you deleted to the shell's language."
+                 if l.strip() == "# Vexyon never rewrites it." else l for l in lines]
+        write_atomic(USER_DIRS, "\n".join(lines).encode("utf-8", "surrogateescape"))
+        write_atomic(USER_DIRS_LOCALE, (("es_ES" if lang == "es" else "en_US") + "\n").encode())
+    out({"changed": changed})
 
 
 # ---------------------------------------------------------------------------
@@ -974,6 +1036,8 @@ def main():
         places()
     elif cmd == "user-dirs-init" and len(rest) == 1:
         user_dirs_init(rest[0])
+    elif cmd == "user-dirs-sync" and len(rest) == 1:
+        user_dirs_sync(rest[0])
     elif cmd == "bm-add" and rest:
         bm_add(rest)
     elif cmd == "bm-remove" and len(rest) == 1:
