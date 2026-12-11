@@ -20,6 +20,63 @@ VEXYON OUT-OF-THE-BOX POLICY Every Vexyon feature must ship together with all re
 
 PERMANENT POLICY: If Vexyon's installation changes, its GitHub README.md MUST be updated in the same development task. No exceptions.
 
+## Session: folders in the VM manager's list
+
+### Why
+
+The owner: the VM manager should have folders like VirtualBox, where you
+arrange your VMs yourself and fold and unfold each folder.
+
+### What changed
+
+- `modules/VmManager.qml` only. The list is built from `vm.tree` in
+  `shell.json`: an ordered list whose items are a VM name or a folder
+  `{ folder, open, vms: [names] }`. One level of folders, no nesting.
+  VMs not in the tree (new, imported, defined with virsh) appear at the end,
+  outside any folder; names that no longer exist are not drawn and are
+  dropped at the next edit.
+- Folder rows: chevron, name, VM count, and a green dot with
+  "running/total" when any of its VMs runs (visible while folded). Click
+  folds/unfolds. VM rows inside a folder are indented.
+- Arranging: drag a VM onto a folder (into), between rows (before/after,
+  inside the folder of the target row), or into the empty space below the
+  list (end, outside any folder); drag a folder to reorder folders. A ghost
+  label follows the pointer and an accent line or highlight shows where it
+  lands. Right-click or the ⋮ button on hover: Move to "folder", Move to a
+  new folder…, Take out of the folder, Move up/down; on a folder: Rename,
+  Move up/down, New folder…, Delete folder (keeps its VMs); on the empty
+  list: New folder…. A folder button in the header creates one.
+- Rename keeps the VM's place, a clone goes right after the original (same
+  folder), and a deleted VM is removed from the tree, so a new VM with that
+  name does not land back in its old folder. Applied when the action ends
+  successfully (`Vm.actionDone`), on the stored tree as is.
+- The VM chosen by itself on opening is the first one in the user's order.
+- 12 Spanish strings in `I18n.qml`. README (VM manager paragraph) and
+  CHANGELOG updated. No new process, timer or service; nothing in libvirt
+  changes.
+
+### Verified
+
+- Lab: headless sway + Quickshell 0.3.0 with the real `VmManager.qml`,
+  a root libvirtd 12.2 with six test VMs (TCG, no KVM), and a small
+  wlr-virtual-pointer client for real pointer input. Checked with real
+  clicks and drags: right-click menu and its actions; dragging a VM onto a
+  folder, a folder above another, a VM to the empty space below (leaves the
+  folder); clicking a folder folds it; the folded folder showed "2/3" with
+  two VMs running; the folder button opens the name dialog. Through the
+  service: renaming a VM kept it in its folder, deleting one removed it from
+  the tree, and redefining a VM with the deleted name put it at the end,
+  outside the folder. The order survived a restart of the shell.
+- Found and fixed in the lab: a menu action created its deferred call
+  inside the menu's delegate and died with it ("vm is not defined").
+- `i18n_check`: 0 missing keys. Shared files byte-identical in both repos.
+
+### Not verified
+
+- On the owner's machine and with a real mouse or touchpad; typing a
+  folder name (the lab had no keyboard device); cloning (needs a disk; it
+  uses the same path as rename).
+
 ## Session: the shell's own file pickers are the file manager; default folders follow the shell's language
 
 ### Why

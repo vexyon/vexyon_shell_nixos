@@ -275,6 +275,17 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
 
 ### Added
 
+- **VM folders.** The VM manager's list can be arranged in folders, like
+  VirtualBox's groups: create one with the folder button or right-click,
+  drag a VM onto a folder to put it inside, drag VMs and folders to reorder
+  them (or use right-click → Move up/down, Move to a folder, Take out of
+  the folder), and click a folder to fold or unfold it. A folded folder
+  still shows how many of its VMs are running. Folders only arrange the
+  list (saved in `shell.json`, `vm.tree`); libvirt and the VMs themselves
+  are not changed. Deleting a folder keeps its VMs. A renamed VM keeps its
+  place, a clone goes right after the original, and a deleted VM leaves the
+  folder, so a new VM with its name does not land back in it.
+
 - **Format a USB drive from the file manager.** Right-click a USB stick or
   disk under *Devices* → *Format drive…*; a drive with nothing readable on it
   (blank, encrypted, an unknown file system) is listed there as *Not

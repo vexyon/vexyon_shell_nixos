@@ -1648,7 +1648,20 @@ Singleton {
             // Gestor de VMs: borrar una VM del todo
             "The VM could not be deleted: libvirt still has it, so its name stays taken.": "No se pudo borrar la VM: libvirt la sigue teniendo, así que su nombre sigue ocupado.",
             "Kept a disk another VM uses:": "Se ha conservado un disco que usa otra VM:",
-            "Could not delete the disk:": "No se pudo borrar el disco:"
+            "Could not delete the disk:": "No se pudo borrar el disco:",
+            // Gestor de VMs: carpetas de la lista
+            "New folder…": "Carpeta nueva…",
+            "Rename folder…": "Renombrar carpeta…",
+            "Rename folder": "Renombrar carpeta",
+            "Delete folder (keeps its VMs)": "Borrar carpeta (conserva sus VMs)",
+            "Move to “%1”": "Mover a «%1»",
+            "Move to a new folder…": "Mover a una carpeta nueva…",
+            "Take out of the folder": "Sacar de la carpeta",
+            "Folders only arrange the list. The VMs themselves do not change.": "Las carpetas solo ordenan la lista. Las VMs no cambian.",
+            "Folder name": "Nombre de la carpeta",
+            "Write a name.": "Escribe un nombre.",
+            "The name is too long.": "El nombre es demasiado largo.",
+            "There is already a folder with that name.": "Ya hay una carpeta con ese nombre."
         }
     })
 }

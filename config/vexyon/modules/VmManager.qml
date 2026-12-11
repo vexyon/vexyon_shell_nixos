@@ -69,6 +69,332 @@ FloatingWindow {
         if (vm.tab === "snapshots") Vm.snapshots_(name);
     }
 
+    // ---- carpetas de VMs (como los grupos de VirtualBox) -------------------
+    //  Solo ORDEN y AGRUPACIÓN en la lista; libvirt no se entera de nada. Se
+    //  guarda en shell.json (vm.tree) como una lista ordenada cuyos elementos
+    //  son el nombre de una VM o una carpeta { folder, open, vms: [nombres] }.
+    //  Un nivel de carpetas, sin anidar.
+    //  Lo que no está en el árbol (VM recién creada, importada o definida con
+    //  virsh) sale al final, fuera de carpeta. Un nombre del árbol que ya no
+    //  existe simplemente no se pinta, y se poda al borrar una VM.
+    readonly property var tree: {
+        var t = Config.get("vm", "tree", []);
+        return Array.isArray(t) ? t : [];
+    }
+    //  Filas planas para la lista: { kind: "folder", name, open, count,
+    //  running } o { kind: "vm", vm, folder }. Una VM dentro de una carpeta
+    //  plegada no tiene fila.
+    readonly property var rows: {
+        var byName = {}, seen = {}, out = [], i, j;
+        for (i = 0; i < Vm.vms.length; i++) byName[Vm.vms[i].name] = Vm.vms[i];
+        for (i = 0; i < vm.tree.length; i++) {
+            var it = vm.tree[i];
+            if (typeof it === "string") {
+                if (byName[it] && !seen[it]) { seen[it] = true; out.push({ kind: "vm", vm: byName[it], folder: "" }); }
+                continue;
+            }
+            if (!it || typeof it.folder !== "string") continue;
+            var mem = [], run = 0, list = Array.isArray(it.vms) ? it.vms : [];
+            for (j = 0; j < list.length; j++) {
+                var n = list[j];
+                if (!byName[n] || seen[n]) continue;
+                seen[n] = true; mem.push(byName[n]);
+                if (byName[n].state === "running") run++;
+            }
+            var open = it.open !== false;
+            out.push({ kind: "folder", name: it.folder, open: open, count: mem.length, running: run });
+            if (open) for (j = 0; j < mem.length; j++) out.push({ kind: "vm", vm: mem[j], folder: it.folder });
+        }
+        for (i = 0; i < Vm.vms.length; i++)
+            if (!seen[Vm.vms[i].name]) out.push({ kind: "vm", vm: Vm.vms[i], folder: "" });
+        return out;
+    }
+    readonly property var folderNames: {
+        var f = [];
+        for (var i = 0; i < vm.tree.length; i++)
+            if (vm.tree[i] && typeof vm.tree[i] === "object" && typeof vm.tree[i].folder === "string") f.push(vm.tree[i].folder);
+        return f;
+    }
+    function folderOf(name) {
+        for (var i = 0; i < vm.tree.length; i++) {
+            var it = vm.tree[i];
+            if (it && typeof it === "object" && Array.isArray(it.vms) && it.vms.indexOf(name) >= 0) return it.folder;
+        }
+        return "";
+    }
+    //  La primera VM según el orden del usuario (la que se elige sola).
+    function firstVm() {
+        for (var i = 0; i < vm.rows.length; i++) if (vm.rows[i].kind === "vm") return vm.rows[i].vm.name;
+        return Vm.vms.length > 0 ? Vm.vms[0].name : "";
+    }
+
+    //  El árbol tal y como se ve: sin nombres que ya no existen y con las VMs
+    //  que aún no estaban metidas al final (así las posiciones son las de la
+    //  lista). Toda edición parte de aquí y se guarda con _editTree.
+    function _fullTree() {
+        var t = JSON.parse(JSON.stringify(vm.tree)), has = {}, live = {}, i;
+        for (i = 0; i < Vm.vms.length; i++) live[Vm.vms[i].name] = true;
+        var keep = function(n) { if (!live[n] || has[n]) return false; has[n] = true; return true; };
+        t = t.filter(function(it) {
+            if (typeof it === "string") return keep(it);
+            if (!vm._isFolder(it)) return false;
+            it.vms = (Array.isArray(it.vms) ? it.vms : []).filter(keep);
+            return true;
+        });
+        for (i = 0; i < Vm.vms.length; i++) if (!has[Vm.vms[i].name]) t.push(Vm.vms[i].name);
+        return t;
+    }
+    function _editTree(fn) {
+        if (Vm.vms.length === 0) return;
+        var t = vm._fullTree();
+        fn(t);
+        Config.set("vm", "tree", t);
+    }
+    function _isFolder(it) { return it !== null && typeof it === "object" && typeof it.folder === "string"; }
+    function _folderIdx(t, f) {
+        for (var i = 0; i < t.length; i++) if (vm._isFolder(t[i]) && t[i].folder === f) return i;
+        return -1;
+    }
+    //  Saca una VM de donde esté. Devuelve { folder, index } de dónde estaba.
+    function _take(t, name) {
+        for (var i = 0; i < t.length; i++) {
+            if (t[i] === name) { t.splice(i, 1); return { folder: "", index: i }; }
+            if (vm._isFolder(t[i]) && Array.isArray(t[i].vms)) {
+                var k = t[i].vms.indexOf(name);
+                if (k >= 0) { t[i].vms.splice(k, 1); return { folder: t[i].folder, index: k }; }
+            }
+        }
+        return null;
+    }
+    function folderNameError(name, except) {
+        var n = String(name || "").trim();
+        if (n === "") return I18n.t("Write a name.");
+        if (n.length > 60) return I18n.t("The name is too long.");
+        if (n !== except && vm.folderNames.indexOf(n) >= 0) return I18n.t("There is already a folder with that name.");
+        return "";
+    }
+    //  Carpeta nueva; con `withVm`, nace donde estaba esa VM y la lleva dentro.
+    function newFolder(name, withVm) {
+        name = String(name).trim();
+        if (vm.folderNameError(name, "") !== "") return;
+        vm._editTree(function(t) {
+            var f = { folder: name, open: true, vms: [] };
+            if (withVm) {
+                var was = vm._take(t, withVm);
+                f.vms.push(withVm);
+                var at = !was ? t.length
+                       : was.folder === "" ? was.index
+                       : vm._folderIdx(t, was.folder) + 1;
+                t.splice(at, 0, f);
+            } else t.push(f);
+        });
+    }
+    function renameFolder(oldName, newName) {
+        newName = String(newName).trim();
+        if (newName === oldName || vm.folderNameError(newName, oldName) !== "") return;
+        vm._editTree(function(t) { var i = vm._folderIdx(t, oldName); if (i >= 0) t[i].folder = newName; });
+    }
+    //  Borrar una carpeta NO borra sus VMs: salen al sitio de la carpeta.
+    function deleteFolder(name) {
+        vm._editTree(function(t) {
+            var i = vm._folderIdx(t, name);
+            if (i < 0) return;
+            var inner = Array.isArray(t[i].vms) ? t[i].vms : [];
+            t.splice.apply(t, [i, 1].concat(inner));
+        });
+    }
+    function toggleFolder(name) {
+        vm._editTree(function(t) { var i = vm._folderIdx(t, name); if (i >= 0) t[i].open = t[i].open === false; });
+    }
+    //  "" = fuera de carpeta (justo detrás de la carpeta de la que sale).
+    function moveVmTo(name, folder) {
+        vm._editTree(function(t) {
+            var was = vm._take(t, name);
+            if (folder !== "") {
+                var i = vm._folderIdx(t, folder);
+                if (i >= 0) { t[i].vms.push(name); t[i].open = true; return; }
+            }
+            var at = was && was.folder !== "" ? vm._folderIdx(t, was.folder) + 1 : (was ? was.index : t.length);
+            t.splice(at, 0, name);
+        });
+    }
+    //  Subir/bajar un puesto dentro de su sitio (en la raíz, una carpeta
+    //  cuenta como un puesto).
+    function shiftVm(name, delta) {
+        vm._editTree(function(t) {
+            var list = t, f = vm.folderOf(name);
+            if (f !== "") list = t[vm._folderIdx(t, f)].vms;
+            var i = list.indexOf(name), j = i + delta;
+            if (i < 0 || j < 0 || j >= list.length) return;
+            list.splice(i, 1); list.splice(j, 0, name);
+        });
+    }
+    function shiftFolder(name, delta) {
+        vm._editTree(function(t) {
+            var i = vm._folderIdx(t, name), j = i + delta;
+            if (i < 0 || j < 0 || j >= t.length) return;
+            var it = t.splice(i, 1)[0]; t.splice(j, 0, it);
+        });
+    }
+    function canShift(kind, name, delta) {
+        var t = vm._fullTree(), list = t, i;
+        if (kind === "folder") i = vm._folderIdx(t, name);
+        else {
+            for (var k = 0; k < t.length; k++)
+                if (vm._isFolder(t[k]) && t[k].vms.indexOf(name) >= 0) { list = t[k].vms; break; }
+            i = list.indexOf(name);
+        }
+        return i >= 0 && i + delta >= 0 && i + delta < list.length;
+    }
+    //  Arrastrar y soltar. `mode`: "into" (sobre una carpeta), "before" o
+    //  "after" la fila `target`, o "end" (el hueco bajo la lista: al final,
+    //  fuera de carpeta).
+    function dropOn(kind, name, target, mode) {
+        if (!target) return;
+        vm._editTree(function(t) {
+            if (mode === "end") {
+                var e = kind === "vm" ? (vm._take(t, name) ? name : null)
+                                      : (vm._folderIdx(t, name) >= 0 ? t.splice(vm._folderIdx(t, name), 1)[0] : null);
+                if (e !== null) t.push(e);
+                return;
+            }
+            if (kind === "vm") {
+                if (target.kind === "vm" && target.vm.name === name) return;
+                if (target.kind === "folder" && mode === "into") {
+                    vm._take(t, name);
+                    var fi = vm._folderIdx(t, target.name);
+                    if (fi >= 0) { t[fi].vms.push(name); t[fi].open = true; }
+                    return;
+                }
+                vm._take(t, name);
+                if (target.kind === "folder") {
+                    var a = vm._folderIdx(t, target.name);
+                    t.splice(mode === "after" ? a + 1 : a, 0, name);
+                    return;
+                }
+                var tn = target.vm.name;
+                var list = target.folder !== "" ? t[vm._folderIdx(t, target.folder)].vms : t;
+                var k = list.indexOf(tn);
+                if (k < 0) { list.push(name); return; }
+                list.splice(mode === "after" ? k + 1 : k, 0, name);
+                return;
+            }
+            // carpeta: solo se mueve en la raíz
+            var fname = name;
+            var tgtTop = target.kind === "folder" ? target.name : (target.folder !== "" ? target.folder : "");
+            if (tgtTop === fname) return;
+            var src = vm._folderIdx(t, fname);
+            if (src < 0) return;
+            var item = t.splice(src, 1)[0];
+            var at = tgtTop !== "" ? vm._folderIdx(t, tgtTop) : t.indexOf(target.vm.name);
+            if (at < 0) { t.push(item); return; }
+            // soltar sobre una VM de dentro de otra carpeta = detrás de esa carpeta
+            var after = mode === "after" || (target.kind === "vm" && target.folder !== "");
+            t.splice(after ? at + 1 : at, 0, item);
+        });
+    }
+    //  Tras renombrar, clonar o borrar una VM. Sobre el árbol guardado TAL
+    //  CUAL, al terminar la acción y sin esperar a releer la lista: _fullTree
+    //  quitaría el nombre viejo (ya no existe) antes de poder cambiarlo.
+    //  Quitar del árbol una VM borrada evita que otra nueva con ese nombre
+    //  reaparezca dentro de su carpeta.
+    function _rawTreeEdit(fn) {
+        var t = JSON.parse(JSON.stringify(vm.tree));
+        if (fn(t)) Config.set("vm", "tree", t);
+    }
+    function _rawFind(t, name) {
+        for (var i = 0; i < t.length; i++) {
+            if (t[i] === name) return { list: t, index: i };
+            if (vm._isFolder(t[i]) && Array.isArray(t[i].vms)) {
+                var k = t[i].vms.indexOf(name);
+                if (k >= 0) return { list: t[i].vms, index: k };
+            }
+        }
+        return null;
+    }
+    function treeAfterAction(op, from, to) {
+        vm._rawTreeEdit(function(t) {
+            var at = vm._rawFind(t, from);
+            if (!at) return false;
+            if (op === "rename") at.list[at.index] = to;
+            else if (op === "clone") at.list.splice(at.index + 1, 0, to);   // el clon, detrás del original
+            else at.list.splice(at.index, 1);                               // borrada
+            return true;
+        });
+    }
+    property var _pendTree: null    // { op: "rename"|"clone"|"delete", from, to }
+
+    //  Menú contextual de la lista (clic derecho o el botón ⋮ de la fila).
+    //  `ctx` = null o { kind: "vm"|"folder"|"bg", name, x, y }.
+    property var ctx: null
+    function openCtx(item, mx, my, kind, name) {
+        var p = item.mapToItem(vmBody, mx, my);
+        vm.ctx = { kind: kind, name: name || "", x: p.x, y: p.y };
+    }
+    readonly property var ctxItems: {
+        var c = vm.ctx, out = [];
+        if (!c) return out;
+        if (c.kind === "bg") return [{ label: I18n.t("New folder…"), act: "newfolder" }];
+        if (c.kind === "folder") {
+            out.push({ label: I18n.t("Rename folder…"), act: "frename" });
+            if (vm.canShift("folder", c.name, -1)) out.push({ label: I18n.t("Move up"), act: "fup" });
+            if (vm.canShift("folder", c.name, 1)) out.push({ label: I18n.t("Move down"), act: "fdown" });
+            out.push({ label: I18n.t("New folder…"), act: "newfolder" });
+            out.push({ label: I18n.t("Delete folder (keeps its VMs)"), act: "fdelete", danger: true });
+            return out;
+        }
+        var cur = vm.folderOf(c.name);
+        for (var i = 0; i < vm.folderNames.length; i++)
+            if (vm.folderNames[i] !== cur)
+                out.push({ label: I18n.t("Move to “%1”").arg(vm.folderNames[i]), act: "to", arg: vm.folderNames[i] });
+        out.push({ label: I18n.t("Move to a new folder…"), act: "tonew" });
+        if (cur !== "") out.push({ label: I18n.t("Take out of the folder"), act: "out" });
+        if (vm.canShift("vm", c.name, -1)) out.push({ label: I18n.t("Move up"), act: "up" });
+        if (vm.canShift("vm", c.name, 1)) out.push({ label: I18n.t("Move down"), act: "down" });
+        return out;
+    }
+    //  Diferido: cerrar el menú vacía el modelo de su Repeater y destruye el
+    //  delegate en mitad del manejador. El cierre (closure) se crea AQUÍ, en la
+    //  raíz, no en el delegate: uno creado allí muere con él ("vm is not
+    //  defined").
+    function ctxPicked(act, arg) {
+        var c = vm.ctx;
+        vm.ctx = null;
+        Qt.callLater(function() { vm.ctxAction(act, arg, c); });
+    }
+    function ctxAction(act, arg, c) {
+        switch (act) {
+        case "newfolder":
+            vm.askFolderName(I18n.t("New folder"), "", function(n) { vm.newFolder(n, null); });
+            break;
+        case "tonew":
+            vm.askFolderName(I18n.t("New folder"), "", function(n) { vm.newFolder(n, c.name); });
+            break;
+        case "frename":
+            vm.askFolderName(I18n.t("Rename folder"), c.name, function(n) { vm.renameFolder(c.name, n); });
+            break;
+        case "fdelete": vm.deleteFolder(c.name); break;
+        case "fup": vm.shiftFolder(c.name, -1); break;
+        case "fdown": vm.shiftFolder(c.name, 1); break;
+        case "to": vm.moveVmTo(c.name, arg); break;
+        case "out": vm.moveVmTo(c.name, ""); break;
+        case "up": vm.shiftVm(c.name, -1); break;
+        case "down": vm.shiftVm(c.name, 1); break;
+        }
+    }
+    function askFolderName(title, cur, done) {
+        vm.ask2(title, I18n.t("Folders only arrange the list. The VMs themselves do not change."),
+            [ { key: "name", label: I18n.t("Folder name"), value: cur } ],
+            cur === "" ? I18n.t("Create") : I18n.t("Rename"),
+            function(v) { if (vm.folderNameError(v.name, cur) === "") done(String(v.name).trim()); },
+            function(v) { var e = vm.folderNameError(v.name, cur); return e === "" ? null : { error: e }; });
+    }
+
+    //  Arrastre en curso: null o { kind, name, label }. `dropAt` = { row, mode }.
+    property var dragging: null
+    property real dragY: 0
+    property var dropAt: null
+
     // ---- diálogo genérico de campos ---------------------------------------
     //  Un solo diálogo reutilizable en vez de seis casi iguales (añadir disco,
     //  renombrar, clonar, carpeta compartida, insertar ISO…). `fields` es
@@ -296,7 +622,7 @@ FloatingWindow {
                 vm.showDetail = false;
             }
             if (vm.selected === "" && !vm.narrow && Vm.vms.length > 0) {
-                vm.selected = Vm.vms[0].name;
+                vm.selected = vm.firstVm();
                 Vm.loadDetail(vm.selected);
             }
         }
@@ -308,6 +634,13 @@ FloatingWindow {
             // que onRefreshed elija la primera y no se quede apuntando a un
             // nombre muerto.
             if (ok && (action === "rename")) { vm.selected = ""; vm.showDetail = false; }
+            //  Carpetas: la VM renombrada se queda en su sitio, el clon va
+            //  detrás del original y una VM borrada sale del árbol.
+            var pt = vm._pendTree;
+            if (pt && pt.op === action) {
+                vm._pendTree = null;
+                if (ok) vm.treeAfterAction(pt.op, pt.from, pt.to);
+            }
             //  Con un diagnóstico de redes a la vista, se rehace tras cada acción
             //  de red o de adaptador para no enseñar algo ya arreglado. Por
             //  evento, nunca con temporizador.
@@ -673,6 +1006,7 @@ FloatingWindow {
     //  Cuerpo
     // ======================================================================
     Rectangle {
+        id: vmBody
         anchors.fill: parent
         color: Theme.base
 
@@ -749,6 +1083,12 @@ FloatingWindow {
                         icon: Icons.plus
                         iconColor: Theme.accent
                         onClicked: { vm.newName = ""; vm.creating = true; }
+                    }
+                    //  Carpeta nueva para ordenar la lista.
+                    IconButton {
+                        icon: Icons.folder
+                        visible: Vm.vms.length > 0
+                        onClicked: vm.ctxAction("newfolder", "", null)
                     }
                     IconButton {
                         icon: Icons.archive
@@ -1000,7 +1340,12 @@ FloatingWindow {
                             }
                         }
 
+                        //  Filas: carpetas (plegables) y VMs. Clic derecho o ⋮
+                        //  abre el menú; mantener pulsado y arrastrar mueve una
+                        //  VM (a otro sitio o dentro de una carpeta) o una
+                        //  carpeta entera.
                         ListView {
+                            id: vmList
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             visible: Vm.vms.length > 0
@@ -1008,56 +1353,220 @@ FloatingWindow {
                             spacing: 4
                             topMargin: 8; bottomMargin: 8
                             leftMargin: 8; rightMargin: 8
-                            model: Vm.vms
+                            model: vm.rows
                             boundsBehavior: Flickable.StopAtBounds
+                            interactive: vm.dragging === null
 
-                            delegate: Rectangle {
+                            //  Dónde caería lo arrastrado si se suelta en `y`
+                            //  (coordenadas de la vista).
+                            function dropFor(y) {
+                                var cy = y + vmList.contentY;
+                                var idx = vmList.indexAt(vmList.width / 2, cy);
+                                if (idx < 0) {
+                                    // entre filas o por debajo de la última; en el hueco
+                                    // de abajo = al final de la lista, fuera de carpeta
+                                    if (vm.rows.length === 0) return null;
+                                    var last = vmList.itemAtIndex(vm.rows.length - 1);
+                                    if (last && cy > last.y + last.height) return { row: vm.rows.length - 1, mode: "end" };
+                                    idx = vmList.indexAt(vmList.width / 2, cy + vmList.spacing);
+                                    if (idx < 0) return null;
+                                }
+                                var it = vmList.itemAtIndex(idx), r = vm.rows[idx];
+                                if (!it || !r) return null;
+                                var f = (cy - it.y) / Math.max(1, it.height);
+                                if (vm.dragging.kind === "vm" && r.kind === "folder" && f >= 0.3)
+                                    return { row: idx, mode: "into" };
+                                // la última VM de una carpeta abierta: su mitad de abajo
+                                // la deja aún dentro; para sacarla, encima de la siguiente fila
+                                return { row: idx, mode: f < 0.5 ? "before" : "after" };
+                            }
+                            function dragMove(y) {
+                                vm.dragY = y;
+                                vm.dropAt = vmList.dropFor(y);
+                                // desplazar al acercarse a los bordes
+                                if (y < 24) vmList.contentY = Math.max(-vmList.topMargin, vmList.contentY - 12);
+                                else if (y > vmList.height - 24)
+                                    vmList.contentY = Math.max(-vmList.topMargin,
+                                        Math.min(vmList.contentHeight - vmList.height + vmList.bottomMargin, vmList.contentY + 12));
+                            }
+                            function dragEnd() {
+                                var d = vm.dragging, at = vm.dropAt;
+                                vm.dragging = null; vm.dropAt = null;
+                                if (d && at && vm.rows[at.row]) {
+                                    var tgt = vm.rows[at.row];
+                                    Qt.callLater(function() { vm.dropOn(d.kind, d.name, tgt, at.mode); });
+                                }
+                            }
+
+                            // fondo: clic derecho en el hueco = carpeta nueva
+                            MouseArea {
+                                id: listBg
+                                parent: vmList
+                                anchors.fill: parent
+                                z: -1
+                                acceptedButtons: Qt.RightButton
+                                onClicked: function(mouse) { vm.openCtx(listBg, mouse.x, mouse.y, "bg", ""); }
+                            }
+
+                            delegate: Item {
                                 id: vrow
                                 required property var modelData
-                                readonly property bool isSel: modelData.name === vm.selected
+                                required property int index
+                                readonly property bool isFolder: modelData.kind === "folder"
+                                readonly property string rowName: isFolder ? modelData.name : modelData.vm.name
+                                readonly property bool isSel: !isFolder && modelData.vm.name === vm.selected
+                                readonly property bool inFolder: !isFolder && modelData.folder !== ""
+                                readonly property bool isDragged: vm.dragging !== null
+                                    && vm.dragging.kind === modelData.kind && vm.dragging.name === rowName
+                                readonly property string dropMode: vm.dropAt && vm.dropAt.row === index ? vm.dropAt.mode : ""
                                 width: ListView.view.width - 16
-                                height: 54
-                                radius: Theme.radius
-                                color: isSel ? Theme.accent
-                                     : (vMa.containsMouse ? Theme.surface1 : Theme.surface0)
-                                Behavior on color { ColorAnimation { duration: Theme.dur(120) } }
+                                height: isFolder ? 36 : 54
 
-                                RowLayout {
+                                Rectangle {
+                                    id: vbox
                                     anchors.fill: parent
-                                    anchors.leftMargin: 12; anchors.rightMargin: 12
-                                    spacing: 10
-                                    Rectangle {
-                                        Layout.alignment: Qt.AlignVCenter
-                                        width: 9; height: 9; radius: 4.5
-                                        color: vm.stateColor(vrow.modelData.state)
-                                    }
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 1
+                                    anchors.leftMargin: vrow.inFolder ? 16 : 0
+                                    radius: Theme.radius
+                                    opacity: vrow.isDragged ? 0.4 : 1
+                                    color: vrow.isFolder
+                                           ? (vrow.dropMode === "into" ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.22)
+                                              : vMa.containsMouse ? Theme.surface1 : "transparent")
+                                           : vrow.isSel ? Theme.accent
+                                           : (vMa.containsMouse ? Theme.surface1 : Theme.surface0)
+                                    border.width: vrow.dropMode === "into" ? 1 : 0
+                                    border.color: Theme.accent
+                                    Behavior on color { ColorAnimation { duration: Theme.dur(120) } }
+
+                                    // ---- carpeta ----
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8; anchors.rightMargin: 32
+                                        spacing: 8
+                                        visible: vrow.isFolder
                                         Text {
-                                            Layout.fillWidth: true
-                                            text: vrow.modelData.name
-                                            color: vrow.isSel ? Theme.onAccent : Theme.text
-                                            font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 1
-                                            font.bold: true
-                                            elide: Text.ElideRight
-                                        }
-                                        Text {
-                                            Layout.fillWidth: true
-                                            text: vm.stateLabel(vrow.modelData.state) + " · "
-                                                  + vrow.modelData.vcpus + " vCPU · "
-                                                  + vm.fmtMem(vrow.modelData.maxMemKib)
-                                            color: vrow.isSel ? Theme.onAccent : Theme.subtext0
+                                            text: vrow.isFolder && vrow.modelData.open ? Icons.chevronDown : Icons.chevronRight
+                                            color: Theme.subtext0
                                             font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 3
-                                            elide: Text.ElideRight
-                                            opacity: vrow.isSel ? 0.85 : 1
                                         }
+                                        Text {
+                                            text: Icons.folder; color: Theme.accent
+                                            font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: vrow.isFolder ? vrow.modelData.name : ""
+                                            color: Theme.text; elide: Text.ElideRight
+                                            font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 1; font.bold: true
+                                        }
+                                        //  Plegada, dice cuántas lleva y cuántas
+                                        //  están encendidas: no se pierde de vista
+                                        //  una VM en marcha.
+                                        Rectangle {
+                                            visible: vrow.isFolder && vrow.modelData.running > 0
+                                            Layout.alignment: Qt.AlignVCenter
+                                            width: 8; height: 8; radius: 4
+                                            color: Theme.green
+                                        }
+                                        Text {
+                                            text: !vrow.isFolder ? ""
+                                                  : vrow.modelData.running > 0
+                                                    ? vrow.modelData.running + "/" + vrow.modelData.count
+                                                    : String(vrow.modelData.count)
+                                            color: Theme.subtext0
+                                            font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 3
+                                        }
+                                    }
+
+                                    // ---- VM ----
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 12; anchors.rightMargin: 30
+                                        spacing: 10
+                                        visible: !vrow.isFolder
+                                        Rectangle {
+                                            Layout.alignment: Qt.AlignVCenter
+                                            width: 9; height: 9; radius: 4.5
+                                            color: vrow.isFolder ? "transparent" : vm.stateColor(vrow.modelData.vm.state)
+                                        }
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: vrow.isFolder ? "" : vrow.modelData.vm.name
+                                                color: vrow.isSel ? Theme.onAccent : Theme.text
+                                                font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 1
+                                                font.bold: true
+                                                elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: vrow.isFolder ? ""
+                                                      : vm.stateLabel(vrow.modelData.vm.state) + " · "
+                                                        + vrow.modelData.vm.vcpus + " vCPU · "
+                                                        + vm.fmtMem(vrow.modelData.vm.maxMemKib)
+                                                color: vrow.isSel ? Theme.onAccent : Theme.subtext0
+                                                font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 3
+                                                elide: Text.ElideRight
+                                                opacity: vrow.isSel ? 0.85 : 1
+                                            }
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: vMa
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: vm.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                        property real px: 0
+                                        property real py: 0
+                                        property bool moved: false
+                                        onPressed: function(mouse) { px = mouse.x; py = mouse.y; moved = false; }
+                                        onPositionChanged: function(mouse) {
+                                            if (!pressed || !(mouse.buttons & Qt.LeftButton)) return;
+                                            var p = vMa.mapToItem(vmList, mouse.x, mouse.y);
+                                            if (vm.dragging === null) {
+                                                if (Math.abs(mouse.y - py) + Math.abs(mouse.x - px) < 10) return;
+                                                moved = true;
+                                                vm.dragging = { kind: vrow.modelData.kind, name: vrow.rowName, folder: vrow.isFolder };
+                                            }
+                                            vmList.dragMove(p.y);
+                                        }
+                                        onReleased: function(mouse) {
+                                            if (vm.dragging !== null) { vmList.dragEnd(); return; }
+                                        }
+                                        onCanceled: { vm.dragging = null; vm.dropAt = null; }
+                                        onClicked: function(mouse) {
+                                            if (moved) return;
+                                            if (mouse.button === Qt.RightButton) {
+                                                vm.openCtx(vMa, mouse.x, mouse.y, vrow.modelData.kind, vrow.rowName);
+                                                return;
+                                            }
+                                            if (vrow.isFolder) vm.toggleFolder(vrow.rowName);
+                                            else vm.pick(vrow.rowName);
+                                        }
+                                    }
+                                    //  El mismo menú sin ratón de dos botones.
+                                    IconButton {
+                                        id: rowMenuBtn
+                                        anchors.right: parent.right; anchors.rightMargin: 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        implicitWidth: 24; implicitHeight: 24
+                                        visible: vMa.containsMouse || rowMenuBtn.containsMouse || (vm.ctx !== null && vm.ctx.name === vrow.rowName)
+                                        icon: Icons.dragHandle
+                                        iconColor: vrow.isSel ? Theme.onAccent : Theme.subtext0
+                                        onClicked: vm.openCtx(rowMenuBtn, rowMenuBtn.width / 2, rowMenuBtn.height, vrow.modelData.kind, vrow.rowName)
                                     }
                                 }
-                                MouseArea {
-                                    id: vMa
-                                    anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                    onClicked: vm.pick(vrow.modelData.name)
+
+                                // línea de inserción ("end": a todo lo ancho, sin sangría)
+                                Rectangle {
+                                    visible: vrow.dropMode === "before" || vrow.dropMode === "after" || vrow.dropMode === "end"
+                                    x: vrow.dropMode === "end" ? 0 : vbox.x
+                                    width: vrow.width - x; height: 2; radius: 1
+                                    y: vrow.dropMode === "before" ? -3 : vrow.height + 1
+                                    color: Theme.accent
                                 }
                             }
                         }
@@ -1422,8 +1931,10 @@ FloatingWindow {
                                                 [ { key: "name", label: I18n.t("New name"), value: vm.selected } ],
                                                 I18n.t("Rename"),
                                                 function(v) {
-                                                    if (v.name !== "" && v.name !== vm.selected && Vm.validName(v.name) && !Vm.nameTaken(v.name))
+                                                    if (v.name !== "" && v.name !== vm.selected && Vm.validName(v.name) && !Vm.nameTaken(v.name)) {
+                                                        vm._pendTree = { op: "rename", from: vm.selected, to: v.name };
                                                         Vm.renameVm(vm.selected, v.name);
+                                                    }
                                                 })
                                         }
                                         ActBtn {
@@ -1434,8 +1945,10 @@ FloatingWindow {
                                                 [ { key: "name", label: I18n.t("Name for the copy"), value: vm.selected + "-copy" } ],
                                                 I18n.t("Clone"),
                                                 function(v) {
-                                                    if (v.name !== "" && Vm.validName(v.name) && !Vm.nameTaken(v.name))
+                                                    if (v.name !== "" && Vm.validName(v.name) && !Vm.nameTaken(v.name)) {
+                                                        vm._pendTree = { op: "clone", from: vm.selected, to: v.name };
                                                         Vm.cloneVm(vm.selected, v.name);
+                                                    }
                                                 })
                                         }
                                         ActBtn {
@@ -1486,7 +1999,10 @@ FloatingWindow {
                                         enabled: !Vm.busy
                                         onClicked: vm.ask(I18n.t("Delete this VM?"),
                                             I18n.t("Removes the VM definition, its snapshots and its disk image. This cannot be undone."),
-                                            I18n.t("Delete"), true, function() { Vm.remove(vm.selected, true); })
+                                            I18n.t("Delete"), true, function() {
+                                                vm._pendTree = { op: "delete", from: vm.selected, to: "" };
+                                                Vm.remove(vm.selected, true);
+                                            })
                                     }
 
                                     // ---- experto: XML de libvirt y línea de QEMU ----
@@ -3573,6 +4089,77 @@ Fold {
                         }
                     }
                 }
+            }
+        }
+
+        // ==================== menú de la lista (carpetas) ====================
+        MouseArea {
+            anchors.fill: parent
+            visible: vm.ctx !== null
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onPressed: vm.ctx = null
+        }
+        Card {
+            visible: vm.ctx !== null
+            x: vm.ctx ? Math.max(8, Math.min(vm.ctx.x, vmBody.width - width - 8)) : 0
+            y: vm.ctx ? Math.max(8, Math.min(vm.ctx.y, vmBody.height - height - 8)) : 0
+            width: Math.max(210, ctxCol.implicitWidth + 8)
+            implicitHeight: ctxCol.implicitHeight + 8
+            color: Theme.surface1
+            radius: Theme.radius
+            z: 100
+            ColumnLayout {
+                id: ctxCol
+                anchors.fill: parent
+                anchors.margins: 4
+                spacing: 0
+                Repeater {
+                    model: vm.ctxItems
+                    delegate: Rectangle {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 32
+                        implicitWidth: ctxLabel.implicitWidth + 28
+                        radius: Theme.radius - 2
+                        color: ctxMa.containsMouse ? Theme.surface2 : "transparent"
+                        Text {
+                            id: ctxLabel
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            verticalAlignment: Text.AlignVCenter
+                            text: modelData.label
+                            color: modelData.danger ? Theme.red : Theme.text
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 1
+                        }
+                        MouseArea {
+                            id: ctxMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: vm.ctxPicked(modelData.act, modelData.arg)
+                        }
+                    }
+                }
+            }
+        }
+        //  Lo que se arrastra, justo debajo del puntero (sin tapar la fila
+        //  sobre la que se va a soltar).
+        Rectangle {
+            visible: vm.dragging !== null
+            z: 90
+            readonly property point at: vm.dragging ? vmList.mapToItem(vmBody, 40, vm.dragY) : Qt.point(0, 0)
+            x: at.x; y: at.y + 14
+            width: Math.min(vmList.width - 24, dragTxt.implicitWidth + 24); height: 30
+            radius: Theme.radius
+            color: Theme.surface2
+            border.width: 1; border.color: Theme.accent
+            Text {
+                id: dragTxt
+                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
+                verticalAlignment: Text.AlignVCenter
+                text: vm.dragging ? (vm.dragging.folder ? Icons.folder + "  " : "") + vm.dragging.name : ""
+                color: Theme.text; elide: Text.ElideRight
+                font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 1
             }
         }
 
