@@ -38,6 +38,81 @@ FloatingWindow {
     // tiene fila fija de 40px (itemRect la hardcodea).
     property real zoom: 1.0
 
+    // ---- orden (como Dolphin / Nautilus) -----------------------------------
+    //  Por nombre (natural: «foto2» antes que «foto10»), tamaño, fecha de
+    //  modificación o tipo; ascendente o descendente; carpetas primero o
+    //  mezcladas. Es de todas las ventanas y se recuerda en shell.json
+    //  (fileManager.*). Se ordena aquí, en JS, sobre lo que ya devuelve el
+    //  `find` del listado (que trae tamaño y fecha): cambiar el orden no relee
+    //  la carpeta.
+    readonly property string sortKey: {
+        var k = Config.get("fileManager", "sortKey", "name");
+        return ["name", "size", "date", "type"].indexOf(k) >= 0 ? k : "name";
+    }
+    readonly property bool sortAsc: Config.get("fileManager", "sortAsc", true) !== false
+    readonly property bool foldersFirst: Config.get("fileManager", "foldersFirst", true) !== false
+    function setSort(key, asc, folders) {
+        if (key !== fm.sortKey) Config.set("fileManager", "sortKey", key);
+        if (asc !== fm.sortAsc) Config.set("fileManager", "sortAsc", asc);
+        if (folders !== fm.foldersFirst) Config.set("fileManager", "foldersFirst", folders);
+    }
+    onSortKeyChanged: fm.entries = fm.sorted(fm.entries)
+    onSortAscChanged: fm.entries = fm.sorted(fm.entries)
+    onFoldersFirstChanged: fm.entries = fm.sorted(fm.entries)
+    //  Comparación natural: los tramos de cifras se comparan como números y el
+    //  resto sin distinguir mayúsculas ni acentos («Árbol» junto a «arbol»).
+    function _natKey(s) {
+        var t = String(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+        return t.match(/\d+|\D+/g) || [];
+    }
+    function natCompare(a, b) {
+        var x = fm._natKey(a), y = fm._natKey(b);
+        for (var i = 0; i < x.length && i < y.length; i++) {
+            var dx = /^\d/.test(x[i]), dy = /^\d/.test(y[i]);
+            if (dx && dy) {
+                var nx = x[i].replace(/^0+(?=\d)/, ""), ny = y[i].replace(/^0+(?=\d)/, "");
+                if (nx.length !== ny.length) return nx.length - ny.length;
+                if (nx !== ny) return nx < ny ? -1 : 1;
+            } else if (x[i] !== y[i]) {
+                return x[i] < y[i] ? -1 : 1;
+            }
+        }
+        if (x.length !== y.length) return x.length - y.length;
+        return a < b ? -1 : (a > b ? 1 : 0);     // mismo nombre «natural»: orden estable
+    }
+    function sorted(list) {
+        var key = fm.sortKey, dir = fm.sortAsc ? 1 : -1, folders = fm.foldersFirst;
+        var arr = list.slice();
+        arr.sort(function(a, b) {
+            if (folders && a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+            var c = 0;
+            //  por tamaño, una carpeta cuenta como la más pequeña (su «tamaño»
+            //  en disco no dice nada de lo que lleva dentro)
+            if (key === "size") c = (a.isDir ? -1 : (a.size || 0)) - (b.isDir ? -1 : (b.size || 0));
+            else if (key === "date") c = (a.mtime || 0) - (b.mtime || 0);
+            else if (key === "type") c = fm.natCompare(a.isDir ? "" : fm.extOf(a), b.isDir ? "" : fm.extOf(b));
+            if (c === 0) c = fm.natCompare(a.name, b.name);
+            return c * dir;
+        });
+        return arr;
+    }
+    function humanSize(n) {
+        var u = ["B", "KB", "MB", "GB", "TB"], i = 0;
+        n = Number(n) || 0;
+        while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+        return (i === 0 ? String(n) : n.toFixed(n < 10 ? 1 : 0)) + " " + u[i];
+    }
+    function shortDate(t) {
+        if (!t) return "";
+        var d = new Date(t * 1000), now = new Date();
+        return d.toDateString() === now.toDateString()
+            ? Qt.formatTime(d, "HH:mm")
+            : Qt.formatDate(d, d.getFullYear() === now.getFullYear() ? "d MMM" : "d MMM yyyy");
+    }
+    property bool sortOpen: false
+    property real sortX: 0
+    property real sortY: 0
+
     // ---- selección múltiple (map path -> true) -----------------------------
     property var selection: ({})
     property int selCount: 0
@@ -179,6 +254,7 @@ FloatingWindow {
         case "newfile":    fm.newFile(); break;
         case "selectall":  fm.selectAll(); break;
         case "togglehidden": fm.showHidden = !fm.showHidden; fm.refresh(); break;
+        case "sortmenu":   fm.openSortMenu(fm.ctxX, fm.ctxY); break;
         case "props":      fm.showProperties(sel.length ? sel : (e ? [e.path] : [])); break;
         }
     }
@@ -233,6 +309,15 @@ FloatingWindow {
     function followMove(from, to) {
         FolderIcons.moved(from, to);
         Places.moved(from, to);
+        fm.homeTouched([from, to]);
+    }
+    //  Se ha borrado, movido o renombrado algo de la carpeta personal: si era
+    //  una carpeta de usuario (Documentos, Downloads…), user-dirs.dirs y las
+    //  carpetas de la shell vuelven al idioma de la shell YA, antes de que una
+    //  app que guarde allí la vuelva a crear (Places.syncUserDirs).
+    function homeTouched(paths) {
+        for (var i = 0; i < paths.length; i++)
+            if (paths[i].substring(0, paths[i].lastIndexOf("/")) === fm.home) { Places.syncUserDirs(); return; }
     }
 
     // ======================================================================
@@ -456,6 +541,7 @@ FloatingWindow {
             for (var j = 0; j < local.length; j++) script += " " + shq(local[j]);
             script += '; i=0; for p in "$@"; do gio trash -- "$p" 2>/dev/null || echo "@@NOTRASH $i"; i=$((i+1)); done';
             runOp(script, function(code, out) {
+                fm.homeTouched(local);
                 var failed = [], lines = out.split("\n");
                 for (var k = 0; k < lines.length; k++) {
                     var m = lines[k].match(/^@@NOTRASH (\d+)$/);
@@ -482,10 +568,11 @@ FloatingWindow {
     function confirmDeleteForever() {
         var script = "";
         for (var i = 0; i < fm.delPaths.length; i++) script += "rm -rf -- " + shq(fm.delPaths[i]) + "; ";
+        var gone = fm.delPaths;
         fm.delOpen = false;
         fm.delPaths = [];
         fm.clearSelection();
-        if (script !== "") runOp(script);
+        if (script !== "") runOp(script, function() { fm.homeTouched(gone); });
     }
     onDelOpenChanged: if (!delOpen) fmKeys.forceActiveFocus()
 
@@ -632,7 +719,9 @@ FloatingWindow {
         // entretanto, falla en vez de pisarlo.
         var script = fm.nameMode === "newfolder" ? "mkdir -- " + shq(to) : "set -C; : > " + shq(to);
         fm.pendingSelect = to;
+        var madeDir = fm.nameMode === "newfolder";
         runOp(script, function(code, out, err) {
+            if (code === 0 && madeDir) fm.homeTouched([to]);
             if (code !== 0) {
                 fm.pendingSelect = "";
                 fm.notice(I18n.t("Could not create “%1”: %2").arg(t).arg(err.trim().split("\n").pop() || code), true);
@@ -724,8 +813,8 @@ FloatingWindow {
         // En la vista de la papelera: las de todas las unidades, con la carpeta
         // real de cada elemento como 4.º campo.
         command: ["bash", "-c", fm.cwd === fm.trashDir
-            ? fm.trashRootsSh + "roots | while IFS= read -r r; do find \"$r\" -maxdepth 1 -mindepth 1 -printf '%y\\t%D:%i\\t%f\\t%h\\n'; done 2>/dev/null | sort -t$'\\t' -k1,1 -k3,3f"
-            : "find " + fm.shq(fm.cwd) + " -maxdepth 1 -mindepth 1 -printf '%y\\t%D:%i\\t%f\\n' 2>/dev/null | sort -t$'\\t' -k1,1 -k3,3f"]
+            ? fm.trashRootsSh + "roots | while IFS= read -r r; do find \"$r\" -maxdepth 1 -mindepth 1 -printf '%y\\t%D:%i\\t%s\\t%T@\\t%f\\t%h\\n'; done 2>/dev/null"
+            : "find " + fm.shq(fm.cwd) + " -maxdepth 1 -mindepth 1 -printf '%y\\t%D:%i\\t%s\\t%T@\\t%f\\n' 2>/dev/null"]
         onRunningChanged: if (!running && fm._relist) { fm._relist = false; Qt.callLater(fm.relist); }
         stdout: StdioCollector {
             onStreamFinished: {
@@ -736,22 +825,29 @@ FloatingWindow {
                 for (var i = 0; i < lines.length; i++) {
                     var l = lines[i];
                     if (l.trim() === "") continue;
+                    //  tipo \t dispositivo:inodo \t tamaño \t fecha \t nombre [\t carpeta]
                     var tab = l.indexOf("\t");
                     var tab2 = tab < 0 ? -1 : l.indexOf("\t", tab + 1);
-                    if (tab2 < 0) continue;
+                    var tab3 = tab2 < 0 ? -1 : l.indexOf("\t", tab2 + 1);
+                    var tab4 = tab3 < 0 ? -1 : l.indexOf("\t", tab3 + 1);
+                    if (tab4 < 0) continue;
                     var type = l.substring(0, tab);
-                    var name = l.substring(tab2 + 1), dir = base;
-                    if (fm.cwd === fm.trashDir) {                       // papelera común: 4.º campo = carpeta
-                        var tab3 = l.indexOf("\t", tab2 + 1);
-                        if (tab3 > 0) { name = l.substring(tab2 + 1, tab3); dir = l.substring(tab3 + 1); }
+                    var size = Number(l.substring(tab2 + 1, tab3)) || 0;
+                    var mtime = Number(l.substring(tab3 + 1, tab4)) || 0;
+                    var name = l.substring(tab4 + 1), dir = base;
+                    if (fm.cwd === fm.trashDir) {                       // papelera común: 6.º campo = carpeta
+                        var tab5 = l.indexOf("\t", tab4 + 1);
+                        if (tab5 > 0) { name = l.substring(tab4 + 1, tab5); dir = l.substring(tab5 + 1); }
                     }
                     names[name] = true;
                     if (name.charAt(0) === "." && !fm.showHidden) continue; // hide dotfiles
                     var isDir = (type === "d");
                     if (!fm.pickShows(name, isDir)) continue;            // selector: filtro / solo carpetas
                     out.push({ name: name, isDir: isDir, path: dir + "/" + name,
-                               id: isDir ? l.substring(tab + 1, tab2) : "" });
+                               id: isDir ? l.substring(tab + 1, tab2) : "",
+                               size: size, mtime: mtime });
                 }
+                out = fm.sorted(out);
                 fm.entries = out;
                 fm.cwdNames = names;
                 FolderIcons.adopt(out);
@@ -776,6 +872,9 @@ FloatingWindow {
     Component.onCompleted: {
         refresh(); refreshVolumes(); Drives.ref(); fmKeys.forceActiveFocus();
         Places.refresh(); FolderIcons.refresh(); FileClipboard.probe();
+        //  Al abrir el gestor: carpetas de usuario en el idioma de la shell
+        //  (lo que una app haya creado desde el último arranque).
+        Places.syncUserDirs();
     }
     // El monitor de udisks2 vive mientras haya gestores abiertos (refcount).
     Component.onDestruction: Drives.unref()
@@ -876,6 +975,7 @@ FloatingWindow {
     property var remotes: Config.get("remotes", "list", []) || []
     property var mounted: ({})
     property bool remoteFormOpen: false
+    property string remoteFocusKey: "fName"     // el campo que recibe el cursor al abrir
     property string fName: ""
     property string fHost: ""
     property string fPort: "22"
@@ -888,12 +988,14 @@ FloatingWindow {
 
     function openRemoteForm() {
         fm.fName = ""; fm.fHost = ""; fm.fPort = "22"; fm.fUser = "";
-        fm.fPass = ""; fm.fPath = ""; fm.remoteError = ""; fm.remoteFormOpen = true;
+        fm.fPass = ""; fm.fPath = ""; fm.remoteError = "";
+        fm.remoteFocusKey = "fName"; fm.remoteFormOpen = true;
     }
     function openRemoteFormFor(r) {
         fm.fName = r.name; fm.fHost = r.host; fm.fPort = r.port || "22";
         fm.fUser = r.user; fm.fPass = ""; fm.fPath = r.path || "";
-        fm.remoteError = ""; fm.remoteFormOpen = true;
+        //  una conexión guardada: solo falta la contraseña (no se guarda)
+        fm.remoteError = ""; fm.remoteFocusKey = "fPass"; fm.remoteFormOpen = true;
     }
     function saveRemote() {
         var list = (Config.get("remotes", "list", []) || []).slice();
@@ -1880,6 +1982,16 @@ FloatingWindow {
 
                     IconButton { visible: !fm.inTrash; icon: Icons.plus; onClicked: fm.newFolder() }
                     IconButton {
+                        id: sortBtn
+                        icon: Icons.sort
+                        iconColor: fm.sortOpen ? Theme.accent : Theme.text
+                        onClicked: {
+                            if (fm.sortOpen) { fm.sortOpen = false; return; }
+                            var p = sortBtn.mapToItem(null, sortBtn.width - 220, sortBtn.height + 4);
+                            fm.openSortMenu(p.x, p.y);
+                        }
+                    }
+                    IconButton {
                         icon: fm.gridMode ? Icons.list : Icons.grid
                         onClicked: fm.gridMode = !fm.gridMode
                     }
@@ -2058,6 +2170,23 @@ FloatingWindow {
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontSize - 1
                                 elide: Text.ElideRight
+                            }
+                            //  Tamaño y fecha: lo que ordena el menú «Ordenar por».
+                            Text {
+                                visible: listView.width > 420
+                                Layout.preferredWidth: 80
+                                horizontalAlignment: Text.AlignRight
+                                text: modelData.isDir ? "" : fm.humanSize(modelData.size)
+                                color: Theme.subtext0
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 3
+                            }
+                            Text {
+                                visible: listView.width > 520
+                                Layout.preferredWidth: 110
+                                horizontalAlignment: Text.AlignRight
+                                text: fm.shortDate(modelData.mtime)
+                                color: Theme.subtext0
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 3
                             }
                         }
                     }
@@ -2776,6 +2905,7 @@ FloatingWindow {
                     selArea.cancelDrag();
                 }
                 else if (fm.ctxOpen) fm.ctxOpen = false;
+                else if (fm.sortOpen) fm.sortOpen = false;
                 else if (fm.pickImageFor !== "") fm.endImagePick(true);
                 else if (fm.selCount > 0) fm.clearSelection();
                 else if (fm.picking) fm.cancelPick();
@@ -2894,6 +3024,7 @@ FloatingWindow {
                                   { label: I18n.t("New file"), act: "newfile" }];
                         bg.push({ label: pasteLabel, act: "paste", disabled: clipN === 0 });
                         bg.push({ label: I18n.t("Select all"), act: "selectall" });
+                        bg.push({ label: I18n.t("Sort by…"), act: "sortmenu" });
                         bg.push({ label: fm.showHidden ? I18n.t("Hide hidden files") : I18n.t("Show hidden files"), act: "togglehidden" });
                         if (!Places.inSidebar(fm.cwd)) bg.push({ label: I18n.t("Add to Sidebar"), act: "bookmarkcwd" });
                         bg.push({ label: I18n.t("Customize Folder Icon…"), act: "foldericon" });
@@ -2974,6 +3105,92 @@ FloatingWindow {
             }
         }
     }
+
+    // ---- menú «Ordenar por» (botón de la barra o clic derecho en el fondo) ----
+    MouseArea {
+        anchors.fill: parent
+        visible: fm.sortOpen
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onPressed: fm.sortOpen = false
+    }
+    Card {
+        visible: fm.sortOpen
+        x: Math.max(8, Math.min(fm.sortX, fm.width - width - 8))
+        y: Math.max(8, Math.min(fm.sortY, fm.height - height - 8))
+        width: Math.max(220, sortCol.implicitWidth + 8)
+        implicitHeight: sortCol.implicitHeight + 8
+        color: Theme.surface1
+        radius: Theme.radius
+        z: 100
+        ColumnLayout {
+            id: sortCol
+            anchors.fill: parent
+            anchors.margins: 4
+            spacing: 0
+            Repeater {
+                model: [
+                    { label: I18n.t("Sort by"), head: true },
+                    { label: I18n.t("Name"), on: fm.sortKey === "name", act: function() { fm.setSort("name", fm.sortAsc, fm.foldersFirst); } },
+                    { label: I18n.t("Size"), on: fm.sortKey === "size", act: function() { fm.setSort("size", fm.sortAsc, fm.foldersFirst); } },
+                    { label: I18n.t("Date modified"), on: fm.sortKey === "date", act: function() { fm.setSort("date", fm.sortAsc, fm.foldersFirst); } },
+                    { label: I18n.t("Type"), on: fm.sortKey === "type", act: function() { fm.setSort("type", fm.sortAsc, fm.foldersFirst); } },
+                    { sep: true },
+                    { label: fm.sortKey === "name" || fm.sortKey === "type" ? I18n.t("A to Z") : fm.sortKey === "size" ? I18n.t("Smallest first") : I18n.t("Oldest first"),
+                      on: fm.sortAsc, act: function() { fm.setSort(fm.sortKey, true, fm.foldersFirst); } },
+                    { label: fm.sortKey === "name" || fm.sortKey === "type" ? I18n.t("Z to A") : fm.sortKey === "size" ? I18n.t("Largest first") : I18n.t("Newest first"),
+                      on: !fm.sortAsc, act: function() { fm.setSort(fm.sortKey, false, fm.foldersFirst); } },
+                    { sep: true },
+                    { label: I18n.t("Folders first"), on: fm.foldersFirst, act: function() { fm.setSort(fm.sortKey, fm.sortAsc, !fm.foldersFirst); } }
+                ]
+                delegate: Rectangle {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: modelData.sep ? 9 : (modelData.head ? 26 : 32)
+                    implicitWidth: sortLabel.implicitWidth + 44
+                    radius: Theme.radius - 2
+                    color: sortMa.containsMouse && modelData.act ? Theme.surface2 : "transparent"
+                    Rectangle {
+                        visible: modelData.sep === true
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 8; anchors.rightMargin: 8
+                        height: 1; color: Theme.surface2
+                    }
+                    Text {
+                        visible: modelData.on === true
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 10
+                        text: Icons.check; color: Theme.accent
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 2
+                    }
+                    Text {
+                        id: sortLabel
+                        visible: modelData.sep !== true
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: modelData.head ? 12 : 32
+                        text: modelData.label || ""
+                        color: modelData.head ? Theme.subtext0 : Theme.text
+                        font.family: Theme.fontFamily
+                        font.pixelSize: modelData.head ? Theme.fontSize - 3 : Theme.fontSize - 1
+                        font.bold: modelData.head === true
+                    }
+                    MouseArea {
+                        id: sortMa
+                        anchors.fill: parent
+                        enabled: !!modelData.act
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        //  El menú se queda abierto: se puede cambiar el campo y
+                        //  el sentido seguidos. La acción, diferida (cambia el
+                        //  modelo de este Repeater).
+                        onClicked: { var a = modelData.act; fm.runLater(a); }
+                    }
+                }
+            }
+        }
+    }
+    function runLater(f) { Qt.callLater(f); }
+    function openSortMenu(x, y) { fm.ctxOpen = false; fm.sortX = x; fm.sortY = y; fm.sortOpen = true; }
 
     // ---- diálogo "Personalizar icono de carpeta" ----
     Rectangle {
@@ -3370,6 +3587,14 @@ FloatingWindow {
                                 echoMode: modelData.pw ? TextInput.Password : TextInput.Normal
                                 text: fm[modelData.key]
                                 onTextChanged: fm[modelData.key] = text
+                                //  Tab / Mayús+Tab: campo siguiente / anterior.
+                                //  Intro conecta (desde cualquier campo) y Esc
+                                //  cierra, como en cualquier formulario.
+                                activeFocusOnTab: true
+                                Keys.onReturnPressed: fm.submitRemote()
+                                Keys.onEnterPressed: fm.submitRemote()
+                                Keys.onEscapePressed: fm.remoteFormOpen = false
+                                Component.onCompleted: if (modelData.key === fm.remoteFocusKey) forceActiveFocus()
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
                                     visible: fieldIn.text === ""

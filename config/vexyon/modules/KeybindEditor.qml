@@ -273,6 +273,7 @@ Item {
             anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
             verticalAlignment: TextInput.AlignVCenter
             clip: true
+            activeFocusOnTab: true      // Tab / Mayús+Tab: campo siguiente / anterior
             color: Theme.text
             selectionColor: Theme.accent
             font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 1

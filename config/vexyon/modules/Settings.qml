@@ -769,6 +769,7 @@ FloatingWindow {
                     color: Theme.text
                     selectionColor: Theme.accent
                     font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 1
+                    activeFocusOnTab: true      // Tab / Mayús+Tab: campo siguiente / anterior
                     onEditingFinished: if (text !== Config.get(sect, k, def)) Config.set(sect, k, text)
                     Text {
                         anchors.verticalCenter: parent.verticalCenter

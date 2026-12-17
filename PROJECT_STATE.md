@@ -20,6 +20,116 @@ VEXYON OUT-OF-THE-BOX POLICY Every Vexyon feature must ship together with all re
 
 PERMANENT POLICY: If Vexyon's installation changes, its GitHub README.md MUST be updated in the same development task. No exceptions.
 
+## Session: user folders stay in the shell's language; file manager sorting; Tab and Enter in forms
+
+### Why
+
+The owner, on the laptop and the tower: with the shell in English,
+`Documentos`, `Descargas`, `Escritorio`… keep appearing by themselves, also
+after updating the shell ("molesta moltíssim"). The file manager should sort
+like Dolphin/Nautilus (name, number, date, ascending/descending). In the SFTP
+form Enter does nothing and Tab does not move to the next field, "anywhere
+in the shell".
+
+### Root causes (folders)
+
+- `user-dirs-sync` (previous session) only repointed an entry of
+  `~/.config/user-dirs.dirs` when the other language's folder was MISSING at
+  shell start. Apps that save to an XDG folder create it; Wine/Proton/Steam
+  create Desktop, Documents, Downloads, Pictures, Music and Videos at once.
+  Once one recreated `~/Documentos` (empty), the entry stayed Spanish for
+  good and every app kept using/recreating the Spanish folders.
+- The shell's own folders (`behavior.screenshotDir`, `recording.dir`,
+  `behavior.wallpaperDir`) were stored with the language of the first run
+  (`~/Imágenes/Capturas de pantalla`); `vexyon-screenshot` does `mkdir -p`
+  on it at every capture.
+- Arch installer: `user-dirs.conf` (`enabled=False`) was only written when
+  `user-dirs.dirs` did not exist yet. Read in xdg-user-dirs 0.20's source:
+  its user unit runs at every login (`WantedBy=graphical-session-pre.target`,
+  before the shell), and with `enabled=True` it creates, in the system's
+  language, every default missing from user-dirs.dirs (0.20 added
+  PROJECTS → `~/Proyectos` under es_ES) and resets removed ones to $HOME. The
+  per-user conf is loaded last, so `enabled=False` there does turn it off
+  (`load_all_configs` reads the list in reverse).
+
+### What changed
+
+- `bin/vexyon-fm-helper user-dirs-sync LANG [wallpapers|screenshots|recordings VALUE]…`:
+  an entry naming the other language's default → the shell language's
+  folder when it exists or the other one is missing; an EMPTY other-language
+  folder is renamed to the shell's name (removed if that already exists).
+  Folders with anything inside (hidden files too: `os.rmdir`/`listdir`),
+  symlinks, mount points, bookmarked folders and custom paths are never
+  touched. Empty leftovers with the other language's names are renamed or
+  removed. Names a language shares ("Videos" is English and a Spanish
+  spelling) are never treated as the other language's. The shell's own
+  folders at the other language's default move when their folder is missing
+  or empty (keeping a parent of this language: `~/Videos/Recordings` under
+  Spanish → `~/Videos/Grabaciones de pantalla`). Returns
+  `{changed, renamed, removed, shellDirs}`.
+- `services/Places.qml`: `syncUserDirs()` passes the three config values,
+  applies `shellDirs`, refreshes the sidebar on changes; one run at a time
+  (a request during a run runs once more after it). Called at start (as
+  before), on a language change, when a File Manager window opens, and from
+  the File Manager right after something directly in $HOME is trashed,
+  deleted, renamed/moved or a folder is created there. Events only, no timer.
+- `install.sh`: writes `~/.config/user-dirs.conf` (`enabled=False`) whenever
+  the user has none. NixOS: comments in `nix/module.nix`/`nix/package.nix`
+  corrected (nothing there runs xdg-user-dirs-update; the shell writes the
+  conf).
+- File manager sorting (`modules/FileManager.qml`): the listing's `find`
+  now prints size and mtime; sorted in JS (no re-listing when the order
+  changes). Name = natural order (digit runs compared as numbers), case- and
+  accent-insensitive; size (a folder counts as the smallest); date
+  modified; type (extension, then name). Ascending/descending, folders first
+  or mixed. Sort button in the toolbar (new `Icons.sort`) and right-click on
+  the background → *Sort by…*; the menu stays open to change field and
+  direction; Esc closes it. Saved in `shell.json` (`fileManager.sortKey`,
+  `sortAsc`, `foldersFirst`). The list view shows size and date (hidden on
+  narrow windows).
+- Tab/Enter: `activeFocusOnTab` on the SFTP form fields, the VM manager's
+  `Field` (dialogs and creation wizard), Settings' text fields and the
+  keybind editor's inputs. SFTP form: focus on the first field (password for
+  a saved connection), Enter connects from any field, Esc closes. VM manager
+  dialogs: focus on the first text field, Enter accepts (when the button is
+  enabled), Esc cancels.
+- 11 Spanish strings. README (both), CHANGELOG.
+
+### Verified
+
+- Helper, against fake homes: English shell with a Spanish user-dirs.dirs
+  (empty `Documentos`, `Plantillas`, `Proyectos`; `Descargas` with a file;
+  bookmarked empty `Música`; `Público` with only a hidden folder; `Vídeos` a
+  symlink; `Imágenes/Capturas de pantalla` empty) → Documentos/Plantillas
+  renamed to Documents/Templates, Desktop entry repointed, Imágenes and its
+  empty Capturas removed (Pictures existed), Proyectos removed; Descargas,
+  Música, Público, Vídeos untouched; screenshots → `~/Pictures/Screenshots`.
+  Switching to Spanish renamed the empty English ones back; a second run
+  changed nothing. `~/Videos` under both languages untouched. No
+  user-dirs.dirs at all: only the conf written, an empty `Descargas`
+  removed.
+- Lab: headless sway + Quickshell 0.3.0 with the real File Manager,
+  `LANG=es_ES`, English shell, and wlr virtual pointer/keyboard clients
+  (real input). Sync through the shell renamed the empty Spanish folders and
+  updated `behavior.screenshotDir`; the sidebar showed Desktop, Documents,
+  Pictures. Sort menu opened from the toolbar with a real click; Date
+  modified + Newest first applied and was saved; every key/direction/
+  folders-first combination checked by listing order. List view shows size
+  and date. SFTP form: typed into Name, Tab to Host, Tab Tab to User, Tab to
+  Password — all four landed in the right fields; Enter ran the connection
+  (here: "sshfs: command not found", shown in the form); Esc closed it. VM
+  manager dialog: first field focused, Tab to the second, Enter accepted
+  with both values.
+- `bash -n install.sh`, `py_compile` of the helper, i18n check (0 missing),
+  shared files byte-identical.
+
+### Not verified
+
+- On the owner's laptop and tower. Which app recreated the folders there
+  is inferred (any app saving to an XDG folder recreates it; Wine/Steam make
+  all of them), not observed. The installer change and the NixOS comments
+  were not run on a real install.
+
 ## Session: folders in the VM manager's list
 
 ### Why

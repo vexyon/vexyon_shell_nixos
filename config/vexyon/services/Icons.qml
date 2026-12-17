@@ -19,6 +19,7 @@ Singleton {
     readonly property string close:       ""  // times
     readonly property string search:      ""
     readonly property string check:       ""
+    readonly property string sort:        "\uf0dc"   // fa-sort (orden del gestor de archivos)
     readonly property string gear:        ""  // cog
     readonly property string sliders:     ""
     readonly property string grid:        ""  // th

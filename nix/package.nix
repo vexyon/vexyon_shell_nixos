@@ -46,7 +46,7 @@ let
     pythonEnv
     grim
     wl-clipboard # también el portapapeles del gestor de ficheros (vexyon-fm-helper)
-    xdg-user-dirs # xdg-user-dirs-update, carpetas de usuario del gestor de ficheros
+    xdg-user-dirs # xdg-user-dir: dónde están Documentos, Descargas… (user-dirs.dirs)
     libnotify
     xdg-utils
     glib # gsettings, para el color-scheme del portal

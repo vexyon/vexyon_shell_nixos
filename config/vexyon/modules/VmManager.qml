@@ -412,6 +412,14 @@ FloatingWindow {
     //  Sube con cada cambio de cualquier campo del diálogo: es lo que hace que
     //  `showIf` y la vista previa se recalculen.
     property int promptRev: 0
+    //  Índice del primer campo de texto del diálogo (los de opciones no
+    //  tienen cursor): ahí empieza el foco.
+    function firstTextField() {
+        var f = vm.prompt ? vm.prompt.fields : [];
+        for (var i = 0; i < f.length; i++)
+            if (f[i].choices === undefined || f[i].choices === null) return i;
+        return -1;
+    }
     function promptVals() {
         var vals = {}, f = vm.prompt ? vm.prompt.fields : [];
         for (var i = 0; i < f.length; i++) {
@@ -780,6 +788,11 @@ FloatingWindow {
         // Solo sirve para acotar lo que enseña el selector; el campo se sigue
         // pudiendo escribir a mano y admite cualquier ruta.
         property string pickKind: ""
+        //  Intro en el campo (el diálogo que lo use decide qué hace) y Esc.
+        //  Tab / Mayús+Tab pasan al campo siguiente / anterior.
+        signal accepted()
+        signal escaped()
+        function focusInput() { fi.forceActiveFocus(); }
         Layout.fillWidth: true
         implicitHeight: 56
         radius: Theme.radius
@@ -811,6 +824,9 @@ FloatingWindow {
                     clip: true
                     verticalAlignment: TextInput.AlignVCenter
                     validator: fld.numeric ? intVal : null
+                    activeFocusOnTab: true
+                    onAccepted: fld.accepted()
+                    Keys.onEscapePressed: fld.escaped()
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         visible: fi.text === ""
@@ -4237,8 +4253,14 @@ Fold {
                                         pick: pfLoader.modelData.pick || ""
                                         pickKind: pfLoader.modelData.pickKind || ""
                                         placeholder: pfLoader.modelData.placeholder || ""
-                                        Component.onCompleted: text = pfLoader.modelData.value || ""
+                                        Component.onCompleted: {
+                                            text = pfLoader.modelData.value || "";
+                                            //  el primer campo de texto, ya con el cursor
+                                            if (pfLoader.index === vm.firstTextField()) focusInput();
+                                        }
                                         onTextChanged: pfLoader.text = text
+                                        onAccepted: if (promptOk.enabled) promptOk.clicked()
+                                        onEscaped: vm.prompt = null
                                     }
                                 }
                                 Component {
@@ -4314,6 +4336,7 @@ Fold {
                             spacing: 6
                             layoutDirection: Qt.RightToLeft
                             ActBtn {
+                                id: promptOk
                                 glyph: Icons.check
                                 label: vm.prompt ? vm.prompt.label : ""
                                 tint: Theme.accent

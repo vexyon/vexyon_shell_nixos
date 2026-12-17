@@ -95,6 +95,29 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
 
 ### Fixed
 
+- **Folders in the other language kept appearing** (`~/Documentos`,
+  `~/Descargas`, `~/Escritorio`… under an English shell, also after an
+  update). `~/.config/user-dirs.dirs`, which apps read to know where
+  Documents or Downloads are, was only corrected when the folder was gone at
+  shell start; an app (a browser, or Wine/Proton/Steam, which make all of
+  them at once) that had recreated it first left it in the other language
+  for good. Now it follows the shell's language at every start, language
+  change and file manager window, and right after a folder in your home is
+  deleted, renamed or created from the file manager: an empty folder in the
+  other language is renamed to the shell's name (or removed when that one
+  exists); one with anything inside is never touched. The screenshot,
+  recording and wallpaper folders follow too (the screenshot tool recreated
+  `~/Imágenes/Capturas de pantalla` at every capture). The Arch installer
+  now always turns off `xdg-user-dirs-update` for the user (unless they
+  have their own `user-dirs.conf`), not only on a first install: it runs at
+  every login, before the shell, and made missing folders in the system's
+  language.
+- **Tab and Enter in forms.** Tab / Shift+Tab move between the fields of the
+  file manager's SFTP form, the VM manager's dialogs and creation wizard,
+  and Settings' text fields. In the SFTP form the cursor starts in the first
+  field (the password for a saved connection), Enter connects and Esc
+  closes; in the VM manager's dialogs Enter accepts and Esc cancels.
+
 - **The VM manager's *Browse* and the profile photo opened Qt's generic file
   dialog.** They open the Vexyon file manager in pick mode now (the one apps
   get through the portal): it starts in the folder the field points at, with
@@ -274,6 +297,13 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
   after a complete move), cut items shown dimmed in every window.
 
 ### Added
+
+- **Sorting in the file manager**, like Dolphin or Nautilus: by name
+  (natural order, `photo2` before `photo10`, ignoring case and accents),
+  size, date modified or type; ascending or descending; folders first or
+  mixed. From the new sort button in the toolbar or right-click → *Sort
+  by…*; remembered for every window (`fileManager.*` in `shell.json`). The
+  list view now shows each file's size and date.
 
 - **VM folders.** The VM manager's list can be arranged in folders, like
   VirtualBox's groups: create one with the folder button or right-click,

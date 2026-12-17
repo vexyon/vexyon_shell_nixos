@@ -12,9 +12,10 @@ resident except what the Wayland clipboard itself requires (see clip-set).
     [--lang en|es] places        standard folders + sidebar bookmarks
                                  (--lang goes before any command; default en)
     user-dirs-init en|es         create the user folders ONCE, in that language
-    user-dirs-sync en|es         point user-dirs.dirs at that language's folders
-                                 (only entries whose folder is gone; nothing
-                                 is created, moved or deleted)
+    user-dirs-sync en|es [wallpapers|screenshots|recordings VALUE]...
+                                 keep user-dirs.dirs and the shell's own
+                                 folders in that language; renames or removes
+                                 EMPTY default folders of the other language
     bm-add [--at N] PATH...      add sidebar bookmarks
     bm-remove PATH               remove a bookmark (the folder is never touched)
     bm-move PATH N               move a bookmark to position N
@@ -71,13 +72,21 @@ they are. It also writes user-dirs.conf with enabled=False (unless the user
 has one), so xdg-user-dirs-update — run at login by some desktops and by
 Arch's xdg-user-dirs package — never recreates or renames them afterwards.
 
-`user-dirs-sync`, at every shell start and language change, keeps
-user-dirs.dirs on the shell's language for the folders the user deleted: an
-entry still naming the other language's default ("$HOME/Documentos" under an
-English shell) whose folder is gone names "$HOME/Documents" instead, so no app
-that saves to Documents brings ~/Documentos back. Folders that exist and paths
-the user chose are left alone; nothing is created, moved or deleted. It also
-writes the user-dirs.conf above if it is missing.
+`user-dirs-sync`, at every shell start, language change and File Manager
+window, keeps user-dirs.dirs in the shell's language. Apps that save to
+Documents, Downloads or the Desktop (browsers; Wine, Proton and Steam make all
+of them at once) create the folder user-dirs.dirs names: an entry still saying
+"$HOME/Documentos" under an English shell kept bringing ~/Documentos,
+~/Descargas, ~/Escritorio… back. Such an entry now names this language's
+folder when that one exists or the other one is missing; an EMPTY one is
+renamed to this language's name. A folder with anything inside is the user's and is
+never touched; neither are symlinks, mount points, bookmarked folders or
+paths the user chose. Empty folders with the other language's default names
+that nothing points at are renamed (or removed, when this language's one
+exists). The shell's own folders
+(screenshots, recordings, wallpapers) left at the other language's default
+follow the same rule. Nothing is created. It also writes the user-dirs.conf
+above if it is missing.
 
 Bookmarks live in $XDG_CONFIG_HOME/gtk-3.0/bookmarks, the file GTK file
 choosers, Nautilus, Thunar and Nemo already share. Lines Vexyon cannot show
@@ -498,47 +507,174 @@ def ensure_user_dirs_conf():
                      b"enabled=False\n")
 
 
-def user_dirs_sync(lang):
-    """user-dirs.dirs follows the shell's language for the folders the user
-    deleted. Apps read it to know where Documents or Downloads are, and the
-    ones that save there create the folder: an entry left at
-    "$HOME/Documentos" under an English shell brought ~/Documentos back after
-    the user deleted it. Such an entry — the OTHER language's default name,
-    whose folder no longer exists — now names this language's folder
-    (created by nobody here: it appears when the user or an app makes it, and
-    the sidebar shows it then). A folder that exists keeps its entry (it may
-    hold the user's files), and so does any path the user chose."""
+def _home_rel(val):
+    """'$HOME/x' -> 'x'; '$HOME' -> ''; anything else -> None."""
+    if val == "$HOME" or val == "$HOME/":
+        return ""
+    if val.startswith("$HOME/"):
+        return val[len("$HOME/"):].rstrip("/")
+    return None
+
+
+def _drop_if_empty(path, keep):
+    """Remove `path` if it is an EMPTY real directory (no hidden files
+    either: os.rmdir refuses anything else) and nothing in `keep` names it.
+    Never a symlink, never a mount point. True if it is gone."""
+    try:
+        if (os.path.islink(path) or not os.path.isdir(path) or os.path.ismount(path)
+                or os.path.normpath(path) in keep):
+            return False
+        os.rmdir(path)
+        return True
+    except OSError:
+        return False
+
+
+def _rename_if_empty(path, target, keep):
+    """Rename an EMPTY real directory to `target` (which must not exist):
+    the language changed and the folder only had the wrong name. Same
+    exclusions as _drop_if_empty. True if it was renamed."""
+    try:
+        if (os.path.islink(path) or not os.path.isdir(path) or os.path.ismount(path)
+                or os.path.normpath(path) in keep or os.listdir(path)
+                or os.path.lexists(target)):
+            return False
+        os.rename(path, target)
+        return True
+    except OSError:
+        return False
+
+
+def _other_names(lang, key):
+    """The default names of `key` in the other shell languages, minus any
+    name this language also uses ("Videos" is English AND a Spanish spelling:
+    it is never "the other language's" folder)."""
+    own = set([USER_DIR_NAMES[lang][key]] + STD_NAMES.get(lang, {}).get(key, []))
+    res = []
+    for o, names in USER_DIR_NAMES.items():
+        if o == lang:
+            continue
+        for n in [names[key]] + STD_NAMES.get(o, {}).get(key, []):
+            if n not in own and n not in res:
+                res.append(n)
+    return res
+
+
+def user_dirs_sync(lang, shell_vals):
+    """user-dirs.dirs, and the shell's own folders, follow the shell's language.
+
+    Apps read user-dirs.dirs to know where Documents or Downloads are, and the
+    ones that save there (browsers, Wine/Proton/Steam, which make Desktop,
+    Documents, Downloads, Pictures, Music and Videos all at once) create the
+    folder. An entry left at "$HOME/Documentos" under an English shell is
+    what kept bringing ~/Documentos, ~/Descargas, ~/Escritorio… back.
+
+    For every entry that names the OTHER language's default folder:
+      * the shell language's folder exists           -> point at it;
+      * the other folder is missing                  -> point at the shell
+        language's name;
+      * the other folder is EMPTY                    -> renamed to the shell
+        language's name, and pointed at;
+      * the other folder holds files                 -> left as it is: those
+        are the user's files.
+    Then any EMPTY folder with another language's default name that no entry
+    points at (one an app made before the entry was fixed) is renamed to this
+    language's name if that one is missing and the entry names it, removed
+    otherwise.
+    Folders with anything inside, symlinks, mount points, bookmarked folders
+    and paths the user chose are never touched. Nothing is created here.
+
+    `shell_vals` maps wallpapers/screenshots/recordings to the current
+    behavior.wallpaperDir / behavior.screenshotDir / recording.dir: one still
+    at another language's default (~/Imágenes/Capturas de pantalla under an
+    English shell, made by the screenshot tool at every capture) moves to
+    this language's default when its folder is missing or empty."""
     lang = lang if lang in USER_DIR_NAMES else "en"
     ensure_user_dirs_conf()
-    changed = []
+    home = os.path.normpath(HOME)
+    keep = set(p for _, p, _ in bookmark_entries(read_bookmark_lines()))
+    changed, renamed, removed, shell_dirs = [], [], [], {}
+
+    # the shell's own folders first: emptying them may empty their parent
+    for key, val in (shell_vals or {}).items():
+        if key not in SHELL_SUBDIRS[lang] or not val:
+            continue
+        parent, sub = SHELL_SUBDIRS[lang][key]
+        # keep the parent when it already has a name of this language
+        # ("~/Videos/Recordings" under Spanish -> "~/Videos/Grabaciones…")
+        vparts = val.rstrip("/").split("/")
+        own_parents = [USER_DIR_NAMES[lang][parent]] + STD_NAMES.get(lang, {}).get(parent, [])
+        pname = vparts[1] if len(vparts) == 3 and vparts[1] in own_parents else USER_DIR_NAMES[lang][parent]
+        want = "~/" + pname + "/" + sub
+        if val.rstrip("/") == want:
+            continue
+        others = set()
+        for o in USER_DIR_NAMES:
+            if o == lang:
+                continue
+            op, osub = SHELL_SUBDIRS[o][key]
+            for pn in [USER_DIR_NAMES[o][op]] + STD_NAMES.get(o, {}).get(op, []):
+                others.add("~/" + pn + "/" + osub)
+        own = SHELL_SUBDIRS[lang][key][1]
+        others = set(x for x in others if not x.endswith("/" + own))
+        if val.rstrip("/") not in others:
+            continue                       # the user's own choice
+        old = os.path.join(home, val.rstrip("/")[2:])
+        if os.path.isdir(old):
+            if not _drop_if_empty(old, keep):
+                continue                   # it holds files: theirs
+            removed.append(val.rstrip("/")[2:])
+        shell_dirs[key] = want
+
     try:
         with open(USER_DIRS, encoding="utf-8", errors="surrogateescape") as f:
             lines = f.read().split("\n")
     except OSError:
-        out({"changed": changed})
-        return
-    others = [l for l in USER_DIR_NAMES if l != lang]
-    for i, line in enumerate(lines):
-        m = USER_DIR_RE.match(line)
-        if not m or m.group(1) not in USER_DIR_NAMES[lang]:
-            continue
-        key, val = m.group(1), unescape_shell(m.group(2))
-        if not val.startswith("$HOME/"):
-            continue
-        name = val[len("$HOME/"):].rstrip("/")
+        lines = None
+    pointed = set()
+    if lines is not None:
+        for i, line in enumerate(lines):
+            m = USER_DIR_RE.match(line)
+            if not m or m.group(1) not in USER_DIR_NAMES[lang]:
+                continue
+            key = m.group(1)
+            name = _home_rel(unescape_shell(m.group(2)))
+            want = USER_DIR_NAMES[lang][key]
+            if name is None or name == "" or name == want or name not in _other_names(lang, key):
+                if name:
+                    pointed.add(name)
+                continue                   # ours already, $HOME, or theirs
+            cur, tgt = os.path.join(home, name), os.path.join(home, want)
+            if os.path.isdir(cur) and not os.path.isdir(tgt):
+                if not _rename_if_empty(cur, tgt, keep):
+                    pointed.add(name)
+                    continue               # it holds files: theirs
+                renamed.append([name, want])
+            lines[i] = 'XDG_%s_DIR="$HOME/%s"' % (key, want)
+            changed.append(key)
+            pointed.add(want)
+        if changed:
+            lines = ["# Vexyon keeps the default folders in the shell's language."
+                     if l.strip() in ("# Vexyon never rewrites it.",
+                                      "# Vexyon only repoints a default folder you deleted to the shell's language.")
+                     else l for l in lines]
+            write_atomic(USER_DIRS, "\n".join(lines).encode("utf-8", "surrogateescape"))
+            write_atomic(USER_DIRS_LOCALE, (("es_ES" if lang == "es" else "en_US") + "\n").encode())
+
+    # empty leftovers with another language's default name: renamed when
+    # this language's folder is missing (an app made it under the old name),
+    # removed when it already exists
+    for key in USER_DIR_ORDER:
         want = USER_DIR_NAMES[lang][key]
-        if name == want or name not in [USER_DIR_NAMES[o][key] for o in others]:
-            continue
-        if os.path.isdir(os.path.join(HOME, name)):
-            continue
-        lines[i] = 'XDG_%s_DIR="$HOME/%s"' % (key, want)
-        changed.append(key)
-    if changed:
-        lines = ["# Vexyon only repoints a default folder you deleted to the shell's language."
-                 if l.strip() == "# Vexyon never rewrites it." else l for l in lines]
-        write_atomic(USER_DIRS, "\n".join(lines).encode("utf-8", "surrogateescape"))
-        write_atomic(USER_DIRS_LOCALE, (("es_ES" if lang == "es" else "en_US") + "\n").encode())
-    out({"changed": changed})
+        for name in _other_names(lang, key):
+            if name in pointed:
+                continue
+            cur, tgt = os.path.join(home, name), os.path.join(home, want)
+            if want in pointed and _rename_if_empty(cur, tgt, keep):
+                renamed.append([name, want])
+            elif _drop_if_empty(cur, keep):
+                removed.append(name)
+    out({"changed": changed, "renamed": renamed, "removed": removed, "shellDirs": shell_dirs})
 
 
 # ---------------------------------------------------------------------------
@@ -1036,8 +1172,8 @@ def main():
         places()
     elif cmd == "user-dirs-init" and len(rest) == 1:
         user_dirs_init(rest[0])
-    elif cmd == "user-dirs-sync" and len(rest) == 1:
-        user_dirs_sync(rest[0])
+    elif cmd == "user-dirs-sync" and len(rest) % 2 == 1:
+        user_dirs_sync(rest[0], dict(zip(rest[1::2], rest[2::2])))
     elif cmd == "bm-add" and rest:
         bm_add(rest)
     elif cmd == "bm-remove" and len(rest) == 1:

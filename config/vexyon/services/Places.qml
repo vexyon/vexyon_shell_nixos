@@ -98,7 +98,7 @@ Singleton {
     Connections {
         target: I18n
         function onLangChanged() {
-            if (Config.get("state", "userDirsInit", false) === true) root.syncUserDirs();
+            root.syncUserDirs();
             if (root.ready) root.refresh();
         }
     }
@@ -171,11 +171,37 @@ Singleton {
         });
     }
 
-    //  After that, user-dirs.dirs follows the shell's language for the
-    //  default folders the user deleted (the helper's user-dirs-sync): an
-    //  English shell whose file still said "$HOME/Documentos" let any app
-    //  that saves to Documents bring ~/Documentos back. Folders that exist and
-    //  paths the user chose are left alone; nothing is created here. Once at
-    //  start and on a language change.
-    function syncUserDirs() { FmHelper.run(["user-dirs-sync", I18n.lang], function() {}); }
+    //  After that, user-dirs.dirs follows the shell's language (the helper's
+    //  user-dirs-sync): an entry still at "$HOME/Documentos" under an English
+    //  shell let apps (browsers, Wine/Steam) bring ~/Documentos, ~/Descargas,
+    //  ~/Escritorio… back. Empty folders of the other language go, folders
+    //  with files stay. The shell's own folders (screenshots, recordings,
+    //  wallpapers) left at the other language's default follow too: the
+    //  screenshot tool recreated ~/Imágenes/Capturas de pantalla at every
+    //  capture. At start, on a language change, when a File Manager window
+    //  opens and after something in $HOME is deleted — on events, never on a
+    //  timer. A run asked for while one is going runs once more after it.
+    property bool _syncRunning: false
+    property bool _syncAgain: false
+    function syncUserDirs() {
+        if (Config.get("state", "userDirsInit", false) !== true) return;
+        if (root._syncRunning) { root._syncAgain = true; return; }
+        root._syncRunning = true;
+        var vals = [["wallpapers", "behavior", "wallpaperDir", "~/Pictures/Wallpapers"],
+                    ["screenshots", "behavior", "screenshotDir", "~/Pictures/Screenshots"],
+                    ["recordings", "recording", "dir", "~/Videos/Recordings"]];
+        var args = ["user-dirs-sync", I18n.lang];
+        for (var i = 0; i < vals.length; i++)
+            args.push(vals[i][0], String(Config.get(vals[i][1], vals[i][2], vals[i][3])));
+        FmHelper.run(args, function(r, code) {
+            root._syncRunning = false;
+            if (code === 0 && r) {
+                var sd = r.shellDirs || {};
+                for (var j = 0; j < vals.length; j++)
+                    if (sd[vals[j][0]]) Config.set(vals[j][1], vals[j][2], sd[vals[j][0]]);
+                if (((r.changed || []).length || (r.renamed || []).length || (r.removed || []).length) && root.ready) root.refresh();
+            }
+            if (root._syncAgain) { root._syncAgain = false; root.syncUserDirs(); }
+        });
+    }
 }

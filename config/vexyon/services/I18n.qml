@@ -1661,7 +1661,18 @@ Singleton {
             "Folder name": "Nombre de la carpeta",
             "Write a name.": "Escribe un nombre.",
             "The name is too long.": "El nombre es demasiado largo.",
-            "There is already a folder with that name.": "Ya hay una carpeta con ese nombre."
+            "There is already a folder with that name.": "Ya hay una carpeta con ese nombre.",
+            // Gestor de archivos: ordenar
+            "Sort by": "Ordenar por",
+            "Sort by…": "Ordenar por…",
+            "Date modified": "Fecha de modificación",
+            "A to Z": "De la A a la Z",
+            "Z to A": "De la Z a la A",
+            "Smallest first": "Los más pequeños primero",
+            "Largest first": "Los más grandes primero",
+            "Oldest first": "Los más antiguos primero",
+            "Newest first": "Los más recientes primero",
+            "Folders first": "Carpetas primero"
         }
     })
 }
