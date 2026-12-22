@@ -280,6 +280,25 @@ pub fn build_keybinds(cfg: &Value) -> String {
     o
 }
 
+/// The monitors of displays.activeProfile, by connector.
+fn active_monitors(cfg: &Value) -> Option<&serde_json::Map<String, Value>> {
+    let disp = cfg.get("displays")?;
+    let active = text_or(disp, "activeProfile", "");
+    list(disp, "profiles")
+        .iter()
+        .find(|p| p.get("name").map(txt).as_deref() == Some(&active))
+        .and_then(|p| p.get("monitors"))
+        .and_then(Value::as_object)
+        .filter(|m| !m.is_empty())
+}
+
+/// Is a monitor that is on set to HDR in Settings → Displays?
+fn hdr_desktop(cfg: &Value) -> bool {
+    active_monitors(cfg).is_some_and(|m| {
+        m.values().any(|c| c.get("hdr") == Some(&Value::Bool(true)) && c.get("enabled") != Some(&Value::Bool(false)))
+    })
+}
+
 /// hl.monitor calls for displays.activeProfile. No profile emits none, so
 /// hyprland.lua's catch-all stays in effect.
 pub fn build_monitors(cfg: &Value) -> String {
@@ -288,13 +307,7 @@ pub fn build_monitors(cfg: &Value) -> String {
     let null = Value::Null;
     let disp = cfg.get("displays").unwrap_or(&null);
     let active = text_or(disp, "activeProfile", "");
-    let mons = list(disp, "profiles")
-        .iter()
-        .find(|p| p.get("name").map(txt).as_deref() == Some(&active))
-        .and_then(|p| p.get("monitors"))
-        .and_then(Value::as_object)
-        .filter(|m| !m.is_empty());
-    match mons {
+    match active_monitors(cfg) {
         None => o.push_str("-- (no active profile — hyprland.lua default applies)\n"),
         Some(m) => {
             let _ = writeln!(o, "-- Active profile: {}", active.replace(['\n', '\r'], " "));
@@ -380,12 +393,20 @@ fn monitor_call(name: &str, c: &Value) -> String {
 }
 
 // app_id / class of the Chromium-based browsers. Chromium uses the name of its
-// .desktop file as the Wayland app_id, adds " (path)" with --user-data-dir, and
-// PWAs are <prefix>-<32 letters>-<profile>. Full match (RE2), any case (under
-// XWayland it is "Brave-browser"). Derived from Chromium's source.
-const CHROMIUM_CLASS_RE: &str = "(?i)(brave-browser(-beta|-nightly)?|vivaldi(-stable|-snapshot)?\
-|google-chrome(-beta|-unstable|-canary)?|chromium(-browser)?|microsoft-edge(-beta|-dev)?\
-|(chrome|brave|vivaldi|msedge)-[a-p]{32}-.+)( [(].*[)])?";
+// .desktop file as the Wayland app_id and adds " (path)" with --user-data-dir;
+// Flatpaks use their id; web apps are <prefix>-<32 letters a-p>-<profile>,
+// whatever the prefix. Full match (RE2), any case (under XWayland it is
+// "Brave-browser"). The channel is a list, not ".*", so that nothing that only
+// starts like a browser is caught. A new brand goes here: Brave Origin
+// ("brave-origin") was missing and kept going black.
+const CHROMIUM_CLASS_RE: &str = "(?i)(\
+(brave(-browser|-origin)?|google-chrome|chrome|chromium(-browser)?|ungoogled-chromium|vivaldi|microsoft-edge|msedge\
+|opera(-gx)?|yandex-browser|helium(-browser)?|thorium(-browser)?|cromite|supermium)\
+(-(stable|beta|dev|developer|unstable|canary|nightly|snapshot))?\
+|com[.]brave[.](Browser|Origin)([.][a-z]+)?|com[.]google[.]Chrome(Dev)?([.][a-z]+)?|org[.]chromium[.]Chromium\
+|com[.]vivaldi[.]Vivaldi|com[.]microsoft[.]Edge(Dev)?|com[.]opera[.]opera(-gx)?|ru[.]yandex[.]Browser\
+|io[.]github[.]ungoogled_software[.]ungoogled_chromium|net[.]imput[.]helium\
+|[a-z0-9._-]+-[a-p]{32}-.+)( [(].*[)])?";
 
 /// A keyboard layout or variant: letters, digits, ",_-".
 pub fn kb_ok(s: &str) -> bool {
@@ -497,6 +518,20 @@ pub fn build_settings(cfg: &Value) -> String {
     // with a full modeset. no_auto_hdr stops both halves, only for these
     // classes (mpv, games and a monitor set to HDR keep it). It exists since
     // Hyprland 0.56; 0.55 rejects the field, hence the version guard.
+    //
+    // On a monitor SET to HDR the same option does the opposite harm: a
+    // fullscreen window that says it is SDR makes Hyprland drop the HDR signal
+    // (Renderer.cpp handleFullscreenSettings: wantHDR = surfaceIsHDR) and put it
+    // back on the way out, two modesets, whatever the program. There is nothing
+    // left to switch there, so it is turned off for all of them. It is a global
+    // option: monitors left in SDR stop switching on their own meanwhile.
+    if hdr_desktop(cfg) {
+        o.push_str(
+            "\n-- Hay un monitor en HDR (Ajustes → Pantallas): sin cambios automáticos de\n\
+             -- modo, que quitaban el HDR al poner algo SDR a pantalla completa.\n\
+             hl.config({ render = { cm_auto_hdr = 0 } })\n",
+        );
+    }
     let _ = write!(
         o,
         "\n-- Navegadores Chromium: sin AutoHDR al ir a pantalla completa (el cambio de\n\
@@ -1051,6 +1086,17 @@ mod tests {
                          "arg": "echo \"hi\"", "desc": "one\nos.execute('x')"}]});
         let out = build_keybinds(&cfg);
         assert!(out.contains("hl.dsp.exec_cmd(\"echo \\\"hi\\\"\"))  -- one os.execute('x')\n"));
+    }
+
+    #[test]
+    fn a_monitor_in_hdr_turns_the_automatic_switch_off() {
+        let cfg = |mon: Value| json!({"displays": {"activeProfile": "p", "profiles": [
+            {"name": "other", "monitors": {"DP-9": {"hdr": true}}}, {"name": "p", "monitors": {"DP-1": {}, "DP-2": mon}}]}});
+        let off = |c: &Value| build_settings(c).contains("cm_auto_hdr = 0");
+        assert!(off(&cfg(json!({"hdr": true}))));
+        assert!(!off(&cfg(json!({"hdr": false}))));
+        assert!(!off(&cfg(json!({"hdr": true, "enabled": false}))));
+        assert!(!off(&json!({})));
     }
 
     #[test]

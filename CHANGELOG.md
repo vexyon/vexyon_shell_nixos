@@ -8,6 +8,17 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
 
 ## [Unreleased]
 
+### Fixed
+
+- **Black screen on fullscreen video in Brave Origin** (and Opera, Helium,
+  Thorium, ungoogled-chromium, Yandex and the Flatpak builds): the exception
+  for Chromium browsers did not know their window names. Web apps are
+  recognised whatever browser made them.
+- **HDR monitors lost HDR when something SDR went fullscreen**, with a black
+  screen on the way in and out. With HDR on in Settings → Displays, Hyprland's
+  automatic switch is now off. It is one option for all monitors: while one is
+  in HDR, the ones left in SDR do not switch on their own.
+
 ### Changed
 
 - **Wallpapers are ordinary images.** Vexyon no longer draws a wallpaper on

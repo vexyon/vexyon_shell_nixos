@@ -189,6 +189,16 @@ Singleton {
         return !!m && (m.cmPreset === "hdr" || m.cmPreset === "hdredid");
     }
 
+    // Any monitor in HDR: the bridge then turns Hyprland's automatic switch
+    // (render:cm_auto_hdr, one option for all monitors) off.
+    function anyHdr() {
+        for (var i = 0; i < root.monitors.length; i++) {
+            var c = root.monCfg(root.monitors[i].name);
+            if (c && c.enabled && c.hdr === true) return true;
+        }
+        return false;
+    }
+
     function monitorByName(name) {
         for (var i = 0; i < root.monitors.length; i++) if (root.monitors[i].name === name) return root.monitors[i];
         return null;

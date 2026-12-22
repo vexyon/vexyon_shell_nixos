@@ -2521,7 +2521,9 @@ FloatingWindow {
                                 if (m.hdrCapable === false && !monCard.hdrOn)
                                     return I18n.t("This monitor does not report HDR support (EDID).");
                                 if (monCard.hdrOn)
-                                    return I18n.t("The whole desktop in HDR.") + " (" + now + ")";
+                                    return I18n.t("The whole desktop in HDR: HDR games and videos show in HDR, Chromium browsers included, and nothing switches modes on going fullscreen.") + " (" + now + ")";
+                                if (Displays.anyHdr())
+                                    return I18n.t("Off: SDR desktop. While another monitor is in HDR, this one does not switch to HDR on its own.") + " (" + now + ")";
                                 // hardwareDetails (and no_auto_hdr) came with newer
                                 // Hyprland: without them, no browser exception
                                 if (m.hdrCapable === null)

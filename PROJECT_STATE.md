@@ -20,6 +20,55 @@ VEXYON OUT-OF-THE-BOX POLICY Every Vexyon feature must ship together with all re
 
 PERMANENT POLICY: If Vexyon's installation changes, its GitHub README.md MUST be updated in the same development task. No exceptions.
 
+## Session: black screen with Brave Origin in fullscreen; HDR that stays on
+
+### Why
+
+The owner's tower (NixOS, Hyprland 0.57.2, RTX 5080, three HDR monitors run
+in SDR) went black on putting Brave Origin in fullscreen. A local session
+found that `vexyon-chromium-no-auto-hdr` does not match its class,
+`brave-origin`. The owner wants it to work in every Chromium-based browser,
+and to use HDR.
+
+### Root causes (Hyprland 0.57.2's source)
+
+- The class list only had `brave-browser`. The other Chromium brands and the
+  Flatpak ids were missing too.
+- A second one, on monitors SET to HDR: `handleFullscreenSettings()` takes
+  `wantHDR = cm_auto_hdr && surfaceIsHDR` for a fullscreen window with an image
+  description, whatever the monitor is set to. An SDR one makes it send
+  `NO_HDR_METADATA`, and HDR again on leaving: the same infoframe change.
+- On a monitor set to HDR every surface already gets the monitor's (HDR)
+  description as preferred, so Chromium can show HDR there, in a window too.
+
+### What changed
+
+- Bridge: `CHROMIUM_CLASS_RE` with more brands, channels, Flatpak ids, and web
+  apps with any prefix. With an enabled monitor of the active profile in
+  HDR, `vexyon-settings.lua` sets `render.cm_auto_hdr = 0`.
+- Settings → Displays says what HDR does now, and what happens to the monitors
+  left in SDR meanwhile (`Displays.anyHdr()`). Spanish strings.
+- HDR is NOT turned on for anybody: it is the switch per monitor.
+
+### Verified
+
+- `Hyprland --verify-config` 0.57.2 and 0.55.4 with the bridge's output, HDR off
+  and on: "config ok"; the option misspelled on purpose is rejected.
+- The pattern in RE2, full match, as Hyprland does: 39 browser classes match, 14
+  others do not.
+- `cargo test` (one new), `clippy`. In a headless compositor with a fake
+  `hyprctl`: the switch saves `hdr`, asks for `cm = "hdr"`, and the bridge then
+  writes the option.
+- `brave-origin` as the class: seen by the owner's session on the real window.
+
+### NOT verified
+
+- The black screen itself, and HDR on a real panel: no NVIDIA GPU or monitor
+  here.
+- The Flatpak and less common names are not from running browsers: some are
+  each project's id on Flathub, the rest are the usual package names.
+- Why the owner sees two monitors go black: the kernel log names only one.
+
 ## Session: the target for the virtual machines (document only)
 
 ### Why
