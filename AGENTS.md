@@ -162,3 +162,12 @@ The version lives in these places; change them together:
   compositor or the session, do not kill the terminal, do not touch the
   owner's existing VMs (notably `Ryoku2`) — create a temporary test VM when a
   VM is needed and delete it afterwards.
+
+## VM
+Faig servir QEMU/KVM amb SPICE, però no virt-manager: tinc una interfície personalitzada per gestionar discos, NAT, CPU, RAM, etc.
+Crea les VM exactament com si les hagués creat jo des d'aquesta interfície (mateix format, carpetes i configuració), que hi surtin i les pugui usar, modificar i esborrar des d'allà, discs inclosos. Digues-me usuari i contrasenya de prova.
+
+## Disc
+En acabar, esborra tot el temporal que hagis creat (VM i discs, contenidors, imatges, còpies, builds, caches, /tmp), excepte el que t'hagi dit que conservis. Ha de quedar només el resultat.
+No toquis res d'altres sessions ni anterior a la teva (VM base, ISOs, claus, binaries/): si ocupa molt, pregunta.
+Digues quant has alliberat.
