@@ -51,10 +51,9 @@ Singleton {
     // traduce hoy, fijar el locale quita la dependencia de que siga así.
     readonly property string sh: "export LC_ALL=C; V='virsh -c " + root.uri + "'; "
 
-    // Editor del XML de dominio. Filtro puro stdin->stdout en python3 (que ya
-    // es dependencia del shell por el bridge), así no hace falta ni `virsh
-    // edit` interactivo ni sed sobre XML. Misma resolución de ruta que
-    // Wallpaper.genBin: VEXYON_BIN_DIR en NixOS, ~/.config/vexyon/bin en Arch.
+    // Editor del XML de dominio. Filtro puro stdin->stdout
+    // (rust/src/vm_xml.rs), así no hace falta ni `virsh edit` interactivo
+    // ni sed sobre XML. Misma resolución de ruta que los demás ayudantes: VEXYON_BIN_DIR en NixOS, ~/.config/vexyon/bin en Arch.
     readonly property string xmlBin: {
         var d = Quickshell.env("VEXYON_BIN_DIR");
         var base = (d && d !== "") ? d : Quickshell.env("HOME") + "/.config/vexyon/bin";

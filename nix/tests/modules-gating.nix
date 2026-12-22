@@ -89,6 +89,15 @@ pkgs.testers.runNixOSTest {
     machine.fail("for f in $(systemctl cat firewall.service | grep -o '/nix/store/[^ ]*'); do "
                  "[ -f \"$f\" ] && grep -q 8771 \"$f\" && exit 0; done; exit 1")
 
+    # ---------------- the helpers (Rust) work for a plain user ----------------
+    machine.succeed("su - alice -c 'vexyon-seed && vexyon-bridge --oneshot'")
+    machine.succeed("test -s /home/alice/.config/hypr/vexyon-keybinds.lua")
+    # one wallpaper per theme, once: a deleted one does not come back
+    machine.succeed("su - alice -c 'vexyon-wallpapers give /home/alice/W'")
+    machine.succeed("test -s /home/alice/W/vexyon-amoled.jpg && rm /home/alice/W/vexyon-amoled.jpg")
+    machine.succeed("su - alice -c 'vexyon-wallpapers give /home/alice/W'")
+    machine.fail("test -e /home/alice/W/vexyon-amoled.jpg")
+
     # a late run (like nixos-rebuild switch) applies nothing mid-session
     machine.succeed("systemctl restart vexyon-modules.service")
     jlog = machine.succeed("journalctl -b -u vexyon-modules.service --no-pager")

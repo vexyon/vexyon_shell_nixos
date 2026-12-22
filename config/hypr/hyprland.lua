@@ -124,9 +124,8 @@ hl.animation({ leaf = "layers",           enabled = true, speed = 4, bezier = "v
 -- ============================================================================
 hl.on("hyprland.start", function()
     -- Bridge daemon: keeps shell.json <-> Hyprland keybinds/settings in sync.
-    -- En NixOS el bridge vive en el store y llega por PATH como `vexyon-bridge`;
-    -- en Arch no existe ese binario y se cae al fichero desplegado en $HOME.
-    hl.exec_cmd("sh -c 'command -v vexyon-bridge >/dev/null 2>&1 && exec vexyon-bridge || exec python3 \"$HOME/.config/vexyon/bridge/vexyon-bridge.py\"'")
+    -- En NixOS vive en el store y llega por PATH (en Arch, en ~/.config/vexyon/bin).
+    hl.exec_cmd("vexyon-bridge")
 
     -- The Vexyon shell itself (bar, launcher, control center, notifications...).
     -- El QML es CÓDIGO: en Arch se despliega en ~/.config/vexyon (por defecto),

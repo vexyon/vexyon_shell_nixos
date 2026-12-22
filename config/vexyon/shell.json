@@ -139,7 +139,7 @@
   "behavior": {
     "focusFollowsMouse": true,
     "defaultBrowser": "auto",
-    "wallpaper": "vexyon:default",
+    "wallpaper": "",
     "wallpaperDir": "~/Pictures/Wallpapers",
     "screenshotDir": "~/Pictures/Screenshots"
   },

@@ -1,3 +1,2 @@
-# Compiled Python (the bridge and helpers are run from source)
-__pycache__/
-*.pyc
+# The helpers (Rust)
+rust/target/

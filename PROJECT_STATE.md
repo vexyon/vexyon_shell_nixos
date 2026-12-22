@@ -20,6 +20,90 @@ VEXYON OUT-OF-THE-BOX POLICY Every Vexyon feature must ship together with all re
 
 PERMANENT POLICY: If Vexyon's installation changes, its GitHub README.md MUST be updated in the same development task. No exceptions.
 
+## Session: one wallpaper image per theme; the helpers in Rust; analysis of the VMs
+
+### Why
+
+The owner: no more generated wallpapers — one per theme, saved as normal
+images in the wallpapers folder, changing with the theme, and once deleted
+never shown again. All other scripting (Python etc.) in Rust as far as
+possible. And an analysis of the virtual machines to decide the improvements
+in a local session.
+
+### What changed
+
+- **Wallpapers.** `share/vexyon/wallpapers/vexyon-<theme>.jpg`, 33 images
+  (26 bundled themes + 7 of the store), 12 MB in total. The program that drew
+  them is not part of Vexyon. `vexyon-wallpapers give DIR` copies those of the
+  installed themes into the wallpapers folder and writes each theme in
+  `~/.local/share/vexyon/wallpapers-given`; a theme in that list is never
+  copied again. Called by `Wallpaper.give()` after `user-dirs-init` /
+  `user-dirs-sync` and after a store theme is installed.
+- `services/Wallpaper.qml`: `behavior.wallpaper` is always a file path (seed:
+  `""`; the old `vexyon:default` counts as not chosen and moves to the theme's
+  image). On a theme change, `vexyon-<old>.jpg` → `vexyon-<new>.jpg` in the
+  same folder if it exists; otherwise nothing changes. A missing file is not an
+  error: plain theme color. Before the welcome screen is closed the packaged
+  image is shown and nothing is saved. Both QML files are now identical in
+  both repos. `vexyon-wallpaper-gen` is gone, and so is its cache.
+- `user-dirs-sync` moves the wallpapers folder on a language change when it
+  holds only Vexyon's own images; otherwise they would have kept
+  `~/Pictures` alive under a Spanish shell.
+- **`rust/`** (identical in both repos): `vexyon-tools` (16 helpers, picks the
+  one it is called as), `vexyon-modules` (root), `vexyon-portal` (libdbus).
+  `config/vexyon/bin` keeps only `vexyon-start`; `config/vexyon/bridge` is gone.
+- `install.sh`: builds with cargo before touching the deployed shell, installs
+  to `~/.config/vexyon/bin` by rename (safe while in use), removes the old
+  Python files. Packages: `rust` (only without cargo), `gcc`, `pkgconf`,
+  `dbus` instead of `python`, `python-pillow`, `python-gobject`.
+- NixOS: `nix/tools.nix`; `python3` out of the package, the module and the dev
+  shell. A `hyprland.lua` seeded earlier keeps working (`vexyon-bridge` is on
+  PATH).
+- `docs/VM_ANALISI.md`: analysis, decisions and the text for the local
+  session. No VM behaviour changed.
+
+### Deliberate differences from the Python/bash versions
+
+`usbredir` is limited to 16 channels; copied folders keep dates and
+permissions; the text of some error and log messages; the order of symlinked
+folders in the transfer report. Bash embedded in QML (`virsh` pipelines and
+the like) stays: it is one-shot glue, not a helper.
+
+### Verified
+
+- Old and new helpers side by side on the same input: VM XML (615 cases),
+  bridge output on both platforms (78), GPU detection (528), file manager
+  helper (49 steps), transfers (17), OVA export/inspect/import, session,
+  browser, screenshot, NixOS seed, installer keybinds, greeter sync. Only the
+  differences above.
+- Clipboard helpers, old and new reading each other's copies and cuts, with
+  `wl-copy` in a headless compositor.
+- Portal and picker on a private D-Bus: open, save, several files, folder,
+  cancel, Close, fallback to GTK, exit when idle. Bridge as a daemon: edits,
+  a broken file, the folder replaced under it.
+- `cargo test`, `cargo clippy`; `bash -n`, `shellcheck`.
+- `install.sh`'s build, deploy, link and keybind functions in a sandbox home,
+  over a deployment of the previous version, and again with the bridge running.
+- `nix build` of the package.
+- The NixOS VM test (`modules-gating`, no KVM, four boots) passes, with new
+  checks: seeding, the bridge, wallpapers given once and not again after
+  deleting one. Its package had the final Rust programs; a later edit of
+  `Wallpaper.qml` was only checked in the compositor and in the package build.
+- In a headless compositor with a fake `swww`: first run, theme change during
+  the welcome screen, following the theme, deleted image, store theme, two
+  quick changes, language change, own image, missing file, upgrade from
+  `vexyon:default`, everything deleted. The whole shell loads without QML errors.
+
+### NOT verified
+
+- The whole `install.sh` on a real Arch/CachyOS (no pacman here). The package
+  names `rust` (it brings cargo), `gcc`, `pkgconf` and `dbus` were checked in
+  Arch's archived package repository on GitHub, not in today's.
+- A real Hyprland session with the real `swww`/`awww`; formatting a real USB
+  drive with the new `vexyon-format`; the GPU hotplug handler on real
+  hardware.
+- Every measure proposed in `docs/VM_ANALISI.md`.
+
 ## Session: user folders stay in the shell's language; file manager sorting; Tab and Enter in forms
 
 ### Why

@@ -124,7 +124,7 @@ Singleton {
         root.busy = id;
         root.busyTo = on === true;
         setProc.target = id;
-        setProc.command = ["bash", root.bin, "set", id, on ? "on" : "off"];
+        setProc.command = [root.bin, "set", id, on ? "on" : "off"];
         setProc.running = true;
     }
 
@@ -220,7 +220,7 @@ Singleton {
 
     Process {
         id: statusProc
-        command: ["bash", root.bin, "status"]
+        command: [root.bin, "status"]
         // The one read at startup. Everything else is on request.
         running: true
         stdout: StdioCollector { onStreamFinished: root._parse(this.text) }

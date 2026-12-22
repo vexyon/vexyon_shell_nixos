@@ -1550,7 +1550,6 @@ Singleton {
             "The wallpaper browser opens as a full-screen layer with the carousel gallery and the color palette.": "El navegador de fondos de pantalla se abre como una capa a pantalla completa con la galería en carrusel y la paleta de colores.",
             "Theme": "Tema",
             "Theme & colors": "Tema y colores",
-            "Theme default": "Según el tema",
             "Theme store": "Tienda de temas",
             "Thu": "jue",
             "Tray icon tint": "Tinte de iconos de la bandeja",

@@ -73,7 +73,7 @@ ShellRoot {
 
     // Force the core singletons to instantiate at startup.
     Component.onCompleted: {
-        Quickshell.execDetached(["bash", shell._sessionBin, "start"]);
+        Quickshell.execDetached([shell._sessionBin, "start"]);
         if (_userDirsDue) Places.initUserDirs();
         if (_userDirsSyncDue && !_userDirsSynced) { _userDirsSynced = true; Places.syncUserDirs(); }
         console.log("[Vexyon] shell loaded. active theme:", Theme.activeId);

@@ -34,7 +34,7 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = with pkgs; [ quickshell hyprland jq python3 ];
+          packages = with pkgs; [ quickshell hyprland jq cargo rustc clippy rustfmt pkg-config dbus ];
         };
       });
 

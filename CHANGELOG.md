@@ -10,6 +10,24 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
 
 ### Changed
 
+- **Wallpapers are ordinary images.** Vexyon no longer draws a wallpaper on
+  the fly. There is one image per theme (33, the store's themes included,
+  3840x2160), copied once into the wallpapers folder. While one of them is
+  the wallpaper it changes with the theme; your own images are never
+  changed. A deleted one never comes back. The "Theme default" tile is gone
+  from the wallpaper picker, which now opens on the wallpaper in use. If the
+  chosen file no longer exists the background is the theme's plain color,
+  without an error.
+- **The helpers are Rust.** The bridge, the file manager's helpers, the VM
+  XML and OVA tools, the portal, the file picker, the GPU detection, the
+  modules helper, screenshots, formatting, the session and greeter helpers
+  were Python and bash; they are now small native programs in `rust/`.
+  Vexyon no longer needs Python, Pillow or PyGObject. The bridge, which is
+  always running, uses about 3 MB of memory. On Arch the installer compiles
+  them (about a minute the first time); on NixOS they are part of the
+  package.
+- Copying folders in the file manager keeps their dates and permissions.
+
 - **VM extras (phase 4, first part).** Snapshots show as a tree, with the
   one the current state comes from marked. Linked clones: seconds and
   almost no space — the VM's disk becomes a frozen base and both VMs get

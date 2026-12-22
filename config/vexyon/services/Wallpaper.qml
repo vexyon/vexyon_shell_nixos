@@ -16,29 +16,36 @@ Singleton {
     id: root
 
     // Currently-applied wallpaper path (mirrors Config behavior.wallpaper).
-    property string current: Config.get("behavior", "wallpaper", "")
+    readonly property string current: Config.get("behavior", "wallpaper", "")
     // Last swww failure (empty when ok) — surfaced by the picker.
     property string lastError: ""
     property bool applying: false
-    // Resolved image FILE of the applied wallpaper (sentinel included: the
-    // generator's printed PNG). Consumed by the lock screen's blurred backdrop.
+    // Image FILE on screen now ("" = none, a plain color). Consumed by the lock
+    // screen's blurred backdrop.
     property string lastImage: ""
 
-    // ---- fondo por defecto (procedural, a juego con el tema) --------------
-    // Sentinel persistido en behavior.wallpaper en vez de una ruta: mientras
-    // esté seleccionado, el fondo se regenera al cambiar de tema. Una ruta
-    // normal (elección manual del usuario) NUNCA se toca al cambiar de tema.
-    readonly property string defaultId: "vexyon:default"
-    readonly property bool isDefault: root.current === root.defaultId
-    // Generador (cachea por tema+resolución; imprime la ruta del PNG). Ruta
-    // absoluta: el PATH de un qs relanzado no incluye ~/.local/bin (S34).
-    // VEXYON_BIN_DIR: en NixOS los helpers viven en el store, no en $HOME. Sin
-    // la variable se usa la ruta de Arch de siempre.
-    readonly property string genBin: {
+    // ---- Vexyon's own wallpapers: one ordinary image per theme --------------
+    // vexyon-<theme>.jpg, copied ONCE into the user's wallpaper folder
+    // (bin/vexyon-wallpapers keeps the list of what it gave), where they are
+    // files like any other: a deleted one never comes back. While the wallpaper
+    // is one of them, changing the theme changes to that theme's image, if it is
+    // still there. Any other image is the user's and is never touched.
+    readonly property string bin: {
         var d = Quickshell.env("VEXYON_BIN_DIR");
-        var base = (d && d !== "") ? d : Quickshell.env("HOME") + "/.config/vexyon/bin";
-        return base + "/vexyon-wallpaper-gen";
+        return ((d && d !== "") ? d : Quickshell.env("HOME") + "/.config/vexyon/bin") + "/vexyon-wallpapers";
     }
+    readonly property string packagedDir: {
+        var s = Quickshell.env("VEXYON_SHARE");
+        return ((s && s !== "") ? s : Quickshell.env("HOME") + "/.local/share/vexyon") + "/wallpapers";
+    }
+    function dir() {
+        return String(Config.get("behavior", "wallpaperDir", "~/Pictures/Wallpapers"))
+            .replace(/^~(?=\/|$)/, Quickshell.env("HOME")).replace(/(.)\/+$/, "$1");
+    }
+    // Nothing chosen yet: a new install, or the value the generated wallpaper
+    // of earlier versions was saved as.
+    function _unset(path) { return !path || String(path).indexOf("vexyon:") === 0; }
+    function _themeFile(path) { return /\/vexyon-[A-Za-z0-9._-]+\.jpg$/.test(path); }
 
     // Selectable transition styles. `id` is what we persist in
     // behavior.wallpaperTransition; `swww` is the flag set passed to swww img.
@@ -64,37 +71,28 @@ Singleton {
         return transitions[1].swww; // grow
     }
 
-    // Apply `path` (or the defaultId sentinel). `kind` optional (defaults to
-    // the saved transition); pass "none" for the boot-time restore so login
-    // doesn't animate.
+    // Apply `path` and save it as the choice. `kind` optional (defaults to the
+    // saved transition).
     function apply(path, kind) {
-        if (!path || path === "") return;
-        var id = (kind === undefined || kind === null || kind === "") ? transitionId() : kind;
-        var flags = transitionFlags(id).join(" ");
+        if (root._unset(path)) return;
+        Config.set("behavior", "wallpaper", path);
+        root._show([path], kind);
+    }
+
+    // Show the first of `paths` that exists; none (deleted, unplugged disk):
+    // the theme's plain background, which is not an error. Never saves anything.
+    property var _next: null
+    function _show(paths, kind) {
+        // one at a time: a request that arrives meanwhile runs right after
+        if (proc.running) { root._next = [paths, kind]; return; }
         root.applying = true;
         root.lastError = "";
-        // Resolve the image: the sentinel runs the generator (cached: ~20ms;
-        // fresh: ~0.3s) and uses the printed path; a normal path is quoted
-        // safely for bash by escaping single quotes.
-        var resolve;
-        if (path === root.defaultId) {
-            // Se ejecuta DIRECTO, sin `python3` delante: en NixOS el helper del
-            // store es el WRAPPER de bash que genera wrapProgram (el .py real
-            // está detrás), así que `python3 <wrapper>` moría con SyntaxError y
-            // el fondo por defecto no se generaba nunca. Invocarlo por su
-            // shebang funciona en los dos sitios — en Arch el fichero
-            // desplegado es el propio script Python y ya es ejecutable.
-            resolve = "IMG=$('" + root.genBin + "') && [ -s \"$IMG\" ] " +
-                      "|| { echo 'vexyon-wallpaper-gen failed' >&2; exit 1; }; ";
-        } else {
-            resolve = "IMG='" + String(path).replace(/'/g, "'\\''") + "'; ";
-        }
+        var id = (kind === undefined || kind === null || kind === "") ? transitionId() : kind;
         // Resolve the wallpaper daemon binary: prefer swww, fall back to awww
         // (the "An answer to your Wayland Wallpaper Woes" fork — CLI-compatible,
         // ships /usr/bin/awww + awww-daemon and only *provides* swww with no
         // swww binary). Ensure the daemon is up, then set the image.
         proc.command = ["bash", "-c",
-            resolve +
             "BIN=$(command -v swww || command -v awww); " +
             "DAEMON=$(command -v swww-daemon || command -v awww-daemon); " +
             "if [ -z \"$BIN\" ]; then echo 'swww/awww no instalado' >&2; exit 127; fi; " +
@@ -102,25 +100,82 @@ Singleton {
             "  \"$DAEMON\" >/dev/null 2>&1 & disown; " +
             "  for i in $(seq 1 40); do \"$BIN\" query >/dev/null 2>&1 && break; sleep 0.1; done; " +
             "fi; " +
-            "echo \"$IMG\"; exec \"$BIN\" img \"$IMG\" " + flags +
-            " --transition-fps 60 --transition-duration 0.6"];
+            "COLOR=$1; shift; " +
+            "for IMG in \"$@\"; do [ -s \"$IMG\" ] || continue; " +
+            "  echo \"$IMG\"; exec \"$BIN\" img \"$IMG\" " + transitionFlags(id).join(" ") +
+            "  --transition-fps 60 --transition-duration 0.6; done; " +
+            "echo; exec \"$BIN\" clear \"$COLOR\"",
+            "wallpaper", String(Theme.base).slice(-6)].concat(paths);
         proc.running = true;
-        // Persist selection immediately (atomic; the sentinel persists as-is,
-        // so "default" survives reboots and keeps tracking the theme).
-        // current updates on success.
-        Config.set("behavior", "wallpaper", path);
     }
 
-    // Regenerate + re-apply on theme switch, ONLY while the default wallpaper
-    // is selected. A user-picked image never re-applies here. Guarded until
-    // the boot restore ran so startup doesn't double-apply.
+    // The theme's own image, for a user who has not picked one yet. Until the
+    // folders exist (the welcome screen is still open) it is shown from where it
+    // was installed, without saving anything.
+    function _showOwn(kind) {
+        var name = "/vexyon-" + Theme.activeId + ".jpg";
+        if (Config.get("state", "userDirsInit", false) !== true)
+            root._show([root.packagedDir + name], kind);
+        else
+            root._give(function() { root._adopt(root.dir() + name, kind, true); });
+    }
+
+    // Save and show `path` if the file is there; if not, keep what is chosen.
+    function _adopt(path, kind, plain) {
+        look.run(path, function(there) {
+            if (there) root.apply(path, kind);
+            else if (plain) root._show([], kind);
+        });
+    }
+
+    // Copies the images of installed themes that were never given before (all of
+    // them the first time, one after installing a theme from the store).
+    function _give(cb) { look.run("", cb); }
+
+    function _followTheme() {
+        var cur = root.current;
+        if (root._unset(cur)) root._showOwn();
+        else if (root._themeFile(cur)) {
+            var to = cur.substring(0, cur.lastIndexOf("/")) + "/vexyon-" + Theme.activeId + ".jpg";
+            // nothing on screen (all deleted): the plain color follows the theme
+            if (to !== cur || root.lastImage === "") root._give(function() { root._adopt(to, "", root.lastImage === ""); });
+        }
+    }
+
+    // Called once the user folders are ready (Places) and after a theme is
+    // installed.
+    function give() {
+        root._give(function() {
+            if (root._up && root._unset(root.current)) root._showOwn("none");
+        });
+    }
+
     Connections {
         target: Theme
-        function onActiveIdChanged() {
-            if (!root._restored || !Config.ready) return;
-            if (Config.get("behavior", "wallpaper", "") === root.defaultId)
-                root.apply(root.defaultId);
+        function onActiveIdChanged() { if (root._up && Config.ready) root._followTheme(); }
+    }
+
+    // Short helper runs, one after another: gives the images and says whether
+    // `path` exists.
+    Process {
+        id: look
+        property var queue: []
+        property var cb: null
+        function run(path, cb) { queue.push([path, cb]); _step(); }
+        function _step() {
+            if (running || cb || queue.length === 0) return;
+            var q = queue.shift();
+            cb = q[1] || function() {};
+            command = q[0] === "" ? [root.bin, "give", root.dir()] : ["test", "-s", q[0]];
+            running = true;
         }
+        function _done(ok) {
+            var f = cb; if (!f) return;
+            cb = null; f(ok); Qt.callLater(_step);
+        }
+        onExited: function(code) { _done(code === 0); }
+        // a program that cannot start only drops `running`
+        onRunningChanged: if (!running) Qt.callLater(function() { if (!look.running) look._done(false); })
     }
 
     Process {
@@ -129,12 +184,13 @@ Singleton {
         stderr: StdioCollector { id: errCollector }
         onExited: function(exitCode, exitStatus) {
             root.applying = false;
+            if (root._next) {
+                Qt.callLater(function() { var n = root._next; root._next = null; if (n) root._show(n[0], n[1]); });
+            }
             if (exitCode === 0) {
-                root.current = Config.get("behavior", "wallpaper", root.current);
                 root.lastError = "";
-                // first line = the resolved $IMG echoed by the apply script
-                var img = outCollector.text.trim().split("\n")[0];
-                if (img !== "") root.lastImage = img;
+                // first line = the image shown, echoed by the script ("" = none)
+                root.lastImage = outCollector.text.split("\n")[0];
             } else {
                 root.lastError = errCollector.text.trim() || ("swww exit " + exitCode);
                 console.warn("[Wallpaper] swww failed exit=" + exitCode + " stderr=" + root.lastError);
@@ -153,13 +209,11 @@ Singleton {
     // Component.onCompleted returned "" (Config not ready yet), so the restore
     // never fired. Runs exactly once, the first time Config.ready is true.
     property bool _restored: false
+    property bool _up: false
     function _maybeRestore() {
         if (root._restored || !Config.ready) return;
         root._restored = true;
-        var saved = Config.get("behavior", "wallpaper", "");
-        if (saved && saved !== "") {
-            restoreTimer.start();
-        }
+        restoreTimer.start();
     }
     Component.onCompleted: root._maybeRestore()
     Connections {
@@ -171,6 +225,10 @@ Singleton {
     Timer {
         id: restoreTimer
         interval: 800; repeat: false
-        onTriggered: root.apply(Config.get("behavior", "wallpaper", ""), "none")
+        onTriggered: {
+            root._up = true;
+            if (root._unset(root.current)) root._showOwn("none");
+            else root._show([root.current], "none");
+        }
     }
 }

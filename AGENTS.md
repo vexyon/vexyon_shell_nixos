@@ -12,15 +12,20 @@ explicitly says otherwise for that task. `CLAUDE.md` imports this file.
 | `vexyon_shell_nixos` | NixOS | `flake.nix` → `nix/module.nix` + `nix/package.nix` |
 
 - The shell is ONE codebase. Every file under `config/vexyon/` (QML,
-  services, `shell.json` seed, `bin/vexyon-modules`), `config/polkit/` and
-  `share/vexyon/` must be **byte-identical** in both repos, except the files
-  that are platform-specific on purpose: `config/vexyon/bin/vexyon-seed`
-  (NixOS only), the bridge, `vexyon-start`, the GPU helpers, the greeter
-  files, the `config/hypr/` seeds, `Wallpaper.qml`/`WallpaperPicker.qml`.
+  services, `shell.json` seed), `config/polkit/`, `share/vexyon/`, `rust/` and
+  `docs/` must be **byte-identical** in both repos, except the files that are
+  platform-specific on purpose: `vexyon-start`, the greeter files and the
+  `config/hypr/` seeds.
+- The helpers (`vexyon-bridge`, `vexyon-fm-helper`, `vexyon-vm-xml`…) are Rust,
+  in `rust/`: one program, `vexyon-tools`, that acts as the name it is called
+  by (table in `src/lib.rs`), plus `vexyon-modules` (the only one that runs as
+  root) and `vexyon-portal` (the only one that links libdbus). New helpers go
+  there, never in Python or bash. Only `install.sh` and `vexyon-start` are
+  bash. What differs per platform is decided by `VEXYON_PLATFORM` at build time.
   Check before committing (from the parent directory):
 
   ```bash
-  for f in $(cd vexyon_shell && git ls-files config share); do
+  for f in $(cd vexyon_shell && git ls-files config share rust docs); do
     [ -f "vexyon_shell_nixos/$f" ] && ! cmp -s "vexyon_shell/$f" "vexyon_shell_nixos/$f" && echo "DIFF $f"
   done
   ```
@@ -88,7 +93,7 @@ Classification — every feature is one of:
   fetch, `wf-recorder` while recording).
 
 Do not invent modules for tiny features, and do not add daemons. How a system
-module works (read `config/vexyon/bin/vexyon-modules` first):
+module works (read `rust/src/modules.rs` first):
 
 - Desired state: `/var/lib/vexyon/modules/<id>.disabled` (root, 0644; dir
   0755). Written ONLY by `vexyon-modules set`, which the shell reaches through
@@ -115,7 +120,7 @@ module works (read `config/vexyon/bin/vexyon-modules` first):
 Adding a new optional module means ALL of: a `catalog` entry in
 `services/Modules.qml`; for a system module, the id in `MODULES`,
 `module_unit`, `module_hardware` and `module_consumers` in
-`bin/vexyon-modules`, its units in `vmServices`/`vmSockets`-style lists in
+`rust/src/modules.rs`, its units in `vmServices`/`vmSockets`-style lists in
 `nix/module.nix` and in `install.sh`; Spanish strings in `I18n.qml`; the
 README tables; a `PROJECT_STATE.md` entry with the resource cost measured
 on/off.
@@ -131,9 +136,10 @@ on/off.
 
 ## Versions
 
-The version lives in four places; change them together:
+The version lives in these places; change them together:
 `modules/Settings.qml` (About: `"3.0"`), `nix/package.nix` (`version =
-"3.0.0"`), `install.sh` (`VEXYON_VERSION`), the README badge — plus a
+"3.0.0"`), `nix/tools.nix`, `rust/Cargo.toml` (and `Cargo.lock`), `install.sh`
+(`VEXYON_VERSION`), the README badge — plus a
 `CHANGELOG.md` entry.
 
 ## Strings and code style
@@ -146,7 +152,7 @@ The version lives in four places; change them together:
 ## Testing
 
 - Run what can run: `bash -n` and `shellcheck` for scripts,
-  `systemd-analyze verify` for units, `nix-instantiate --parse`, a full NixOS
+  `cargo test` and `cargo clippy` for `rust/`, `systemd-analyze verify` for units, `nix-instantiate --parse`, a full NixOS
   evaluation of the module and `nix build` of the package, the QML under a
   headless compositor. Anything touching modules or boot units: the NixOS VM
   test in `vexyon_shell_nixos` (`nix build .#tests.x86_64-linux.modules-gating`,

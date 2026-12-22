@@ -1,6 +1,7 @@
 {
   lib,
   stdenvNoCC,
+  callPackage,
   makeWrapper,
   bash,
   coreutils,
@@ -10,7 +11,6 @@
   util-linux,
   procps,
   jq,
-  python3,
   grim,
   wl-clipboard,
   xdg-user-dirs,
@@ -23,12 +23,8 @@
 }:
 
 let
-  # El generador de fondos es Pillow puro; vexyon-portal (el selector de
-  # ficheros del portal) habla D-Bus con PyGObject; el resto son bash.
-  pythonEnv = python3.withPackages (ps: [
-    ps.pillow
-    ps.pygobject3
-  ]);
+  # Los ayudantes, en Rust (rust/). Solo vexyon-start sigue siendo bash.
+  tools = callPackage ./tools.nix { };
 
   # PATH horneado en los wrappers. Los helpers los invocan Hyprland (binds),
   # udev (hotplug) y Quickshell (Process), entornos donde el PATH del usuario
@@ -43,7 +39,6 @@ let
     util-linux # flock, en el handler de hotplug
     procps # pgrep, idem
     jq
-    pythonEnv
     grim
     wl-clipboard # también el portapapeles del gestor de ficheros (vexyon-fm-helper)
     xdg-user-dirs # xdg-user-dir: dónde están Documentos, Descargas… (user-dirs.dirs)
@@ -76,9 +71,9 @@ stdenvNoCC.mkDerivation (finalAttrs: {
         ".git"
         ".nixos-vm"
         "assets"
-      ])
-      && !(lib.hasSuffix ".pyc" rel)
-      && baseNameOf path != "__pycache__";
+        "docs"
+        "rust" # va aparte: nix/tools.nix
+      ]);
   };
 
   nativeBuildInputs = [ makeWrapper ];
@@ -131,6 +126,9 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     install -d $share/seed
     install -Dm644 config/vexyon/shell.json $share/seed/shell.json
     cp -r share/vexyon/themes share/vexyon/store share/vexyon/defaults $share/seed/
+    # Un fondo por tema. No se siembran aquí: vexyon-wallpapers copia cada uno
+    # UNA vez a la carpeta de fondos del usuario.
+    cp -r share/vexyon/wallpapers $share/wallpapers
 
     # --- PAM y polkit (el módulo los consume; no se instalan desde aquí) ---
     install -Dm644 config/pam/vexyon $share/pam/vexyon
@@ -142,8 +140,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     # un PATH FIJO (--set, no --prefix): pkexec limpia el entorno y deja un
     # PATH de /usr/bin que en NixOS no existe, y como root no debe heredar
     # nada del usuario. systemd por `systemctl is-system-running` (boot-apply).
-    install -Dm755 config/vexyon/bin/vexyon-modules $out/libexec/vexyon/vexyon-modules
-    patchShebangs $out/libexec/vexyon
+    install -Dm755 ${tools}/bin/vexyon-modules $out/libexec/vexyon/vexyon-modules
     wrapProgram $out/libexec/vexyon/vexyon-modules \
       --set PATH "${lib.makeBinPath [ coreutils gnugrep gnused systemd ]}"
     # La acción de polkit tiene que nombrar EXACTAMENTE la ruta que ejecuta
@@ -157,12 +154,14 @@ stdenvNoCC.mkDerivation (finalAttrs: {
 
     # --- helpers ----------------------------------------------------------
     install -d $out/bin
-    for f in config/vexyon/bin/*; do
-      install -Dm755 "$f" "$out/bin/$(basename "$f")"
-    done
-    install -Dm755 config/vexyon/bridge/vexyon-bridge.py $out/bin/vexyon-bridge
-
+    install -Dm755 config/vexyon/bin/vexyon-start $out/bin/vexyon-start
     patchShebangs $out/bin
+    # Cada nombre es un enlace al mismo programa; el wrapper conserva argv[0],
+    # que es como sabe cuál tiene que ser.
+    for f in $(${tools}/bin/vexyon-tools --list); do
+      ln -s ${tools}/bin/vexyon-tools "$out/bin/$f"
+    done
+    ln -s ${tools}/bin/vexyon-tools ${tools}/bin/vexyon-modules ${tools}/bin/vexyon-portal $out/bin/
 
     for f in $out/bin/*; do
       wrapProgram "$f" \
@@ -173,9 +172,6 @@ stdenvNoCC.mkDerivation (finalAttrs: {
         --set-default VEXYON_GREETER_STATE_DIR "${greeterStateDir}" \
         --set VEXYON_MODULES_HELPER "$out/libexec/vexyon/vexyon-modules"
     done
-    # PyGObject necesita los typelib de GLib/Gio.
-    wrapProgram $out/bin/vexyon-portal \
-      --prefix GI_TYPELIB_PATH : "${glib.out}/lib/girepository-1.0"
 
     # --- el gestor de ficheros como selector del sistema (portal) ----------
     # xdg-desktop-portal arranca vexyon-portal por D-Bus cuando una app pide
@@ -191,7 +187,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   '';
 
   passthru = {
-    inherit greeterStateDir;
+    inherit greeterStateDir tools;
   };
 
   meta = {

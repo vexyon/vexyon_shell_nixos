@@ -1,0 +1,47 @@
+[package]
+name = "vexyon-tools"
+version = "3.0.0"
+edition = "2021"
+rust-version = "1.87"
+license = "MIT"
+description = "Vexyon's helper programs: one crate, byte-identical in both repositories"
+publish = false
+default-run = "vexyon-tools"
+
+[lib]
+doctest = false
+name = "vexyon_tools"
+path = "src/lib.rs"
+
+# Every user-side helper: one program that acts as the name it is called by
+# (vexyon-bridge, vexyon-fm-helper, ...). src/lib.rs has the list.
+[[bin]]
+name = "vexyon-tools"
+path = "src/bin/vexyon-tools.rs"
+
+# Alone on purpose: this one runs as root (pkexec, and at boot), so it must
+# not contain anything but its own job.
+[[bin]]
+name = "vexyon-modules"
+path = "src/bin/vexyon-modules.rs"
+
+# The only one that links libdbus.
+[[bin]]
+name = "vexyon-portal"
+path = "src/bin/vexyon-portal.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+roxmltree = "0.20"
+unicode-normalization = "0.1"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+libc = "0.2"
+dbus = "0.9"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

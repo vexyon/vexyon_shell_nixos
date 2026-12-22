@@ -157,8 +157,7 @@ WlSessionLock {
 
         // ---- background: blurred wallpaper + scrim --------------------------
         //  Caelestia blurs a live screen capture; here we blur the WALLPAPER
-        //  image instead (Wallpaper.lastImage — resolved even for the
-        //  vexyon:default sentinel). Same look, works on any GPU (ScreencopyView
+        //  image instead (Wallpaper.lastImage). Same look, works on any GPU (ScreencopyView
         //  delivered black frames under llvmpipe) and never exposes window
         //  contents on the lock screen. Fallback: theme gradient.
         Item {

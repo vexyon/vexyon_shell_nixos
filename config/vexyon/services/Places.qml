@@ -167,6 +167,7 @@ Singleton {
                 if (k[3] && Config.get(k[0], k[1], k[2]) === k[2]) Config.set(k[0], k[1], k[3]);
             }
             Config.set("state", "userDirsInit", true);
+            Wallpaper.give();   // the folder for them exists now
             if (root.ready) root.refresh();
         });
     }
@@ -197,11 +198,16 @@ Singleton {
             root._syncRunning = false;
             if (code === 0 && r) {
                 var sd = r.shellDirs || {};
+                var was = Wallpaper.dir();
                 for (var j = 0; j < vals.length; j++)
                     if (sd[vals[j][0]]) Config.set(vals[j][1], vals[j][2], sd[vals[j][0]]);
+                // Vexyon's wallpapers moved with their folder: so does the choice
+                if (sd.wallpapers && Wallpaper.current.indexOf(was + "/") === 0)
+                    Wallpaper.apply(Wallpaper.dir() + Wallpaper.current.substring(was.length), "none");
                 if (((r.changed || []).length || (r.renamed || []).length || (r.removed || []).length) && root.ready) root.refresh();
             }
             if (root._syncAgain) { root._syncAgain = false; root.syncUserDirs(); }
+            else Wallpaper.give();
         });
     }
 }

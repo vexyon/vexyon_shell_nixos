@@ -32,10 +32,7 @@ PanelWindow {
     color: "transparent"
     anchors { top: true; bottom: true; left: true; right: true }
 
-    readonly property string dir: {
-        var d = Config.get("behavior", "wallpaperDir", "~/Pictures/Wallpapers");
-        return d.replace("~", Quickshell.env("HOME"));
-    }
+    readonly property string dir: Wallpaper.dir()
 
     // tile geometry + slant
     readonly property int tileW: 300
@@ -45,39 +42,16 @@ PanelWindow {
     property var files: []
     property string query: ""
 
-    // Preview del fondo por defecto (PNG generado para el tema activo) — lo
-    // resuelve genPrev al abrir el picker. Ruta distinta por tema+resolución,
-    // así el cache de Image nunca sirve el preview de otro tema.
-    property string defaultPreview: ""
-
-    // filtered view of the file list (by filename substring). The "default"
-    // sentinel tile leads the carousel; searching filters it like a file
-    // named "vexyon".
+    // filtered view of the file list (by filename substring)
     readonly property var shown: {
         var q = query.toLowerCase().trim();
-        var list = ("vexyon".indexOf(q) !== -1) ? [Wallpaper.defaultId] : [];
-        if (q === "") return list.concat(files);
-        return list.concat(files.filter(function(p) {
+        if (q === "") return files;
+        return files.filter(function(p) {
             return p.substring(p.lastIndexOf("/") + 1).toLowerCase().indexOf(q) !== -1;
-        }));
+        });
     }
 
-    function refresh() { lister.running = true; genPrev.running = true; }
-
-    // Genera (o sirve del cache) el PNG del tema activo para el preview.
-    // Sin `python3` delante: en NixOS el helper del store es un wrapper de bash
-    // (wrapProgram) y `python3 <wrapper>` fallaba con SyntaxError. Ejecutarlo
-    // por su shebang vale en Arch y en NixOS.
-    Process {
-        id: genPrev
-        command: [Wallpaper.genBin]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var p = this.text.trim();
-                if (p !== "") win.defaultPreview = p;
-            }
-        }
-    }
+    function refresh() { lister.running = true; }
 
     // apply the currently-centered wallpaper (keyboard Enter path)
     function applyCurrent() {
@@ -95,12 +69,15 @@ PanelWindow {
     Process {
         id: lister
         command: ["bash", "-c",
-            "find '" + win.dir + "' -maxdepth 1 -type f \\( -iname '*.jpg' -o -iname '*.jpeg' " +
-            "-o -iname '*.png' -o -iname '*.webp' -o -iname '*.bmp' \\) 2>/dev/null | sort"]
+            "find \"$1\" -maxdepth 1 -type f \\( -iname '*.jpg' -o -iname '*.jpeg' " +
+            "-o -iname '*.png' -o -iname '*.webp' -o -iname '*.bmp' \\) 2>/dev/null | sort", "find", win.dir]
         stdout: StdioCollector {
             onStreamFinished: {
                 var lines = this.text.split("\n").filter(function(l) { return l.trim() !== ""; });
                 win.files = lines;
+                // open on the wallpaper in use
+                var at = lines.indexOf(Wallpaper.current);
+                if (at >= 0 && win.query === "") Qt.callLater(function() { carousel.currentIndex = at; });
             }
         }
     }
@@ -219,10 +196,7 @@ PanelWindow {
                 required property int index
                 required property var modelData
                 readonly property string path: modelData
-                readonly property bool isDefault: path === Wallpaper.defaultId
-                readonly property string baseName: isDefault
-                    ? "Vexyon — " + I18n.t("Theme default")
-                    : path.substring(path.lastIndexOf("/") + 1)
+                readonly property string baseName: path.substring(path.lastIndexOf("/") + 1)
                 readonly property bool cur: ListView.isCurrentItem
 
                 width: win.tileW
@@ -256,9 +230,7 @@ PanelWindow {
                         Image {
                             anchors.fill: parent
                             anchors.margins: tile.cur ? 3 : 1
-                            source: tile.isDefault
-                                ? (win.defaultPreview !== "" ? "file://" + win.defaultPreview : "")
-                                : "file://" + tile.path
+                            source: "file://" + tile.path
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
                             sourceSize.width: 520

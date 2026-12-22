@@ -63,7 +63,7 @@ let
 
   # --- cursor --------------------------------------------------------------
   # Los ids del selector y el nombre XCursor de cada uno viven en el bridge
-  # (CURSOR_THEMES en vexyon-bridge.py); aquí solo se instalan los paquetes que
+  # (CURSOR_THEMES en rust/src/bridge.rs); aquí solo se instalan los paquetes que
   # PROVEEN esos nombres, que son assets estáticos (directorios de imágenes en
   # share/icons, ningún proceso). Ninguno puede faltar: si XCURSOR_THEME apunta
   # a un tema que no se resuelve, Hyprland dibuja su cursor EMBEBIDO, que tiene
@@ -292,7 +292,6 @@ in
       hyprsunset
       ghostty
       fish
-      (python3.withPackages (ps: [ ps.pillow ]))
       kdePackages.polkit-kde-agent-1
       cliphist
       wl-clipboard
