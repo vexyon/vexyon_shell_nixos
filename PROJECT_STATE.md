@@ -20,6 +20,35 @@ VEXYON OUT-OF-THE-BOX POLICY Every Vexyon feature must ship together with all re
 
 PERMANENT POLICY: If Vexyon's installation changes, its GitHub README.md MUST be updated in the same development task. No exceptions.
 
+## Session: the target for the virtual machines (document only)
+
+### Why
+
+The owner stated the goal: a VM manager as complete as VMware Workstation Pro
+— guest tools by themselves, files dragged and copied both ways, a display
+that follows the window, and the most 3D possible without taking the GPU from
+this computer — for Windows 10/11, Server 2019 and later, and Linux.
+
+### What changed
+
+- `docs/VM_ANALISI.md` rewritten as goal, causes, solutions, phases with an
+  acceptance test each, and the text for the local session. No code changed.
+- It corrects two things said before: files CAN be copied with Ctrl+C/Ctrl+V
+  over SPICE from this computer to a Linux guest (spice-gtk 0.42 and
+  spice-vdagent 0.23, over the WebDAV channel; the UI and the README still say
+  no, to be changed once tested), and Windows 11 now has experimental 3D
+  drivers that share the GPU (vgpu3d runs on an unmodified QEMU).
+
+### Verified
+
+- Read in source: file copying in spice-gtk and spice-vdagent; the native
+  context option in QEMU's tags (absent in 10.2.0, present in 11.0.0).
+
+### NOT verified
+
+- Nothing was run: no KVM or GPU here. What the document marks as "web" is what
+  each project says about itself.
+
 ## Session: one wallpaper image per theme; the helpers in Rust; analysis of the VMs
 
 ### Why

@@ -1,55 +1,122 @@
-# Màquines virtuals: anàlisi i què decidir
+# Màquines virtuals de nivell professional: objectiu i pla
 
-Per a una sessió local de Claude Code. Aquí no s'ha canviat res del
-comportament de les VM; és el que s'ha llegit al codi i el que val la pena fer.
-**Llegit** = surt del codi. **A mesurar** = cal provar-ho a la torre o al
-portàtil: des del núvol no hi ha KVM ni GPU.
+Per a una sessió local de Claude Code, a l'equip amb la GPU. En aquest document
+no hi ha cap canvi de codi. **Codi** = llegit al codi font. **Web** = ho diu el
+projecte o un informe, no ho hem provat. **A mesurar** = cal provar-ho.
 
-## En curt
+## L'objectiu
 
-1. **Windows va lent perquè el definim malament, no per la GPU.** Li falten les
-   millores Hyper-V, veu cada vCPU com un processador separat (Windows de
-   client només en fa servir 1 o 2) i va amb disc SATA i xarxa e1000e. És el
-   canvi més barat i el que més es notarà.
-2. **Linux amb 3D va a batzegades perquè cada fotograma passa per la CPU.** Quan
-   la GPU que dibuixa la VM és la mateixa que porta la pantalla, SPICE pot
-   passar el fotograma sense copiar-lo.
-3. **Les guest tools no s'instal·len soles.** A Windows cal obrir el CD i fer
-   clic; a Linux cal instal·lar dos paquets a mà.
-4. **3D real a Windows només amb passthrough** i una segona GPU.
+Un gestor de VM com VMware Workstation Pro, a Linux:
 
-Ordre recomanat: A → B → C → D → E.
+1. Guest tools instal·lades soles; si falten, el disc es posa sol.
+2. Arrossegar fitxers i fer Ctrl+C / Ctrl+V entre l'equip i la VM, en els dos
+   sentits, i carpetes compartides.
+3. La pantalla de la VM segueix sempre la finestra, a Windows i a Linux.
+4. La màxima acceleració 3D **sense treure la GPU a l'equip**.
+5. Windows 10, 11 i Server 2019, 2022 i 2025, i tantes distribucions de Linux
+   com es pugui.
 
-## Com està ara
+macOS queda fora: la llicència d'Apple només el permet en màquines Apple.
 
-| Peça | On és | Què fa |
-|---|---|---|
-| Crear la VM | `services/Vm.qml` `createVm`, `domainXml` | XML escrit a mà segons `osType` (`linux`, `windows`, `win11`) |
-| Editar la VM | `rust/src/vm_xml.rs` | filtre XML → XML, una ordre cada cop |
-| Iniciar amb 3D | `Vm.start(name, true)` → `gpu3d` | `virsh create` d'un sol cop: virtio-gpu + `egl-headless` + SPICE **sense** GL |
-| Opcions 3D | `gl3d` (metadades de la VM) | virgl o Venus, blob, finestra d'1 a 8 GiB |
-| Quina GPU | `rust/src/gpu.rs` `offload` | `none`, `off`, `on` (híbrid) o `main` (la GPU ja porta la pantalla) |
-| Pantalla | `Vm.openViewer` | `virt-viewer -a --auto-resize=always` |
-| Guest tools | `insertGuestTools`, `fetch_guest_tools`, `cfg.vm.guestTools` | ISO virtio-win en un segon CD, només per a Windows |
-| OVA, passthrough, xarxes, instantànies | `vm_ova.rs`, `probePci`, `netPlan`, `snap*` | complets; no són el problema |
+## Fins on es pot arribar
 
-El que està bé i no s'ha de tocar: CPU `host-passthrough`, TPM i UEFI per a
-Windows 11, xarxes, instantànies, clons enllaçats i el consum zero quan el
-mòdul està apagat.
+| | Linux | Windows 11 | Windows 10 i Server |
+|---|---|---|---|
+| Guest tools soles | sí | sí | sí |
+| Pantalla que segueix la finestra | sí | sí | sí |
+| Arrossegar fitxers cap a la VM | sí | sí | sí |
+| Ctrl+C / Ctrl+V de fitxers | sí | sí, amb eina nostra | sí, amb eina nostra |
+| De la VM a l'equip | sí, amb eina nostra | sí, amb eina nostra | sí, amb eina nostra |
+| 3D compartint la GPU | sí | sí, **experimental** | no per ara |
 
-## Què falla i per què
+«Sí» vol dir que hi ha un camí tècnic conegut, no que ja funcioni.
 
-### A. Definició de Windows (llegit)
+**VRAM dedicada:** compartint la GPU no es pot reservar un tros de VRAM per a
+una VM. La VM en demana quan en necessita. El que sí que es pot triar és la
+finestra de memòria (`hostmem`) i, amb el driver de Windows de sota, la quantitat
+que Windows veu. Reservar-la de debò demana passthrough o vGPU, que NVIDIA no
+ofereix a les GeForce.
 
-- `<features>` només té `acpi` i `apic`: cap millora Hyper-V.
-- `<vcpu>N</vcpu>` sense `<topology>`: N sockets d'un nucli. Windows Home en fa
-  servir 1 i Pro 2, encara que n'hi donis 8.
-- `<clock offset='utc'/>`: Windows espera l'hora local, i sense `hypervclock`
-  consulta el rellotge pel camí lent.
-- Disc `sata` i xarxa `e1000e`: emulats sencers. Es va triar perquè Windows no
-  porta driver virtio i l'instal·lador no veia el disc.
+## Per què falla cada cosa avui
 
-Proposta per a VM noves de Windows:
+### Windows no canvia mai de resolució
+
+- Les VM de Windows es creen amb vídeo `qxl` (**codi**, `osVideo`) i ningú
+  executa les guest tools: sense driver ni agent, la mida no canvia.
+- Amb vídeo virtio, el driver `viogpudo` canvia la mida amb un servei,
+  `vgpusrv.exe`, que l'instal·lador oficial copia però **no registra**
+  (**web**, RHEL-145606). Es registra amb `vgpusrv.exe -i`.
+- Pla: Windows amb vídeo virtio + `viogpudo` + el servei registrat per nosaltres.
+
+### Linux: en uns va i en altres no
+
+- `spice-vdagent` sap canviar la mida amb GNOME i amb X11 (**codi**). A la resta
+  depèn que l'escriptori reaccioni quan la pantalla virtual canvia: Xfce (Kali)
+  i alguns gestors de finestres sovint no ho fan (**web**).
+- Pla: una peça nostra dins del convidat que, quan arriba l'avís de canvi,
+  aplica la mida (`xrandr` a X11; l'eina de cada compositor a Wayland).
+
+### Fitxers: ni arrossegar ni Ctrl+C / Ctrl+V
+
+- La shell diu que SPICE no pot copiar fitxers amb Ctrl+C / Ctrl+V. **Això no és
+  del tot cert** (**codi**): `spice-gtk` 0.42 i `spice-vdagent` 0.23 ho fan, de
+  l'equip a la VM Linux, si el canal WebDAV està obert i dins hi ha
+  `spice-webdavd`. El gestor de fitxers de Vexyon ja copia en el format que
+  esperen (`text/uri-list`). Falta el que ha d'anar dins de la VM.
+- L'agent de Windows només anuncia text i imatges (**web**). Arrossegar fitxers
+  cap a la VM sí que hi és, però cal l'agent instal·lat.
+- De la VM a l'equip, SPICE no té res.
+- L'arrossegament des del gestor de Vexyon fins a `virt-viewer` s'ha de provar.
+
+### 3D de Linux a batzegades
+
+- L'inici normal no té 3D: tot es dibuixa amb la CPU. Per això les animacions de
+  Kali o Arch van a salts.
+- Amb «Iniciar amb 3D», cada fotograma es copia a la RAM, a SPICE i al visor. A
+  4K i 60 Hz són prop de 2 GB/s.
+
+### Windows lent
+
+- Sense millores Hyper-V, un processador per vCPU (Windows de client en fa
+  servir 1 o 2), rellotge en UTC i disc i xarxa emulats.
+
+## Solucions
+
+### 1. Eines de convidat de Vexyon («Vexyon Guest Tools»)
+
+La peça que ens acosta a VMware. Un programa petit en Rust, un per a Windows i un
+per a Linux, en una ISO nostra, a més dels paquets oficials.
+
+- Instal·la: virtio-win, agent SPICE, WinFsp i `spice-webdavd` a Windows;
+  `spice-vdagent`, `qemu-guest-agent`, `spice-webdavd` i els drivers Mesa a Linux,
+  amb el gestor de paquets de cada distribució (apt, dnf, pacman, zypper, apk;
+  a NixOS, mostra la configuració).
+- Registra `vgpusrv` a Windows i corregeix la mida als Linux que no la segueixen.
+- Copia fitxers en els dos sentits i els posa al porta-retalls de l'altre costat.
+- Canal amb l'equip: un canal virtio propi o `vsock`. **A decidir en local**: cal
+  veure quin pot obrir l'usuari sense root amb `qemu:///system` i quin té driver
+  de Windows signat. Límits clars: només passen els fitxers que l'usuari copia o
+  arrossega; la VM mai pot llegir l'equip pel seu compte, i es pot apagar per VM.
+- A l'equip, el procés només existeix mentre la VM està oberta. Res de sondejos.
+
+Per saber si hi són: l'esdeveniment `agent-lifecycle` de libvirt, que la shell ja
+rep. Si la VM ha arrencat i l'agent no es connecta, el disc es posa sol i surt un
+avís. Botó «Insereix les guest tools» al costat d'Expulsa, al gestor i al panell.
+
+Linux no executa mai un CD sol: si no s'han posat durant la instal·lació, cal
+una ordre a dins un cop.
+
+### 2. Instal·lació desatesa
+
+- **Windows 10, 11, Server 2019, 2022 i 2025**: `autounattend.xml` en una ISO
+  petita. Carrega els drivers virtio, crea l'usuari i executa les eines al primer
+  inici. Permet disc i xarxa virtio des del principi.
+- **Linux**: Ubuntu (autoinstall), Debian i Kali (preseed), Fedora i família
+  (kickstart), Arch (archinstall). Les altres: instal·lació normal i disc d'eines.
+- La ISO porta la contrasenya de l'usuari nou: s'esborra quan acaba i amb la VM.
+- Dependència nova: `libisoburn` (Arch) i `xorriso` (NixOS).
+
+### 3. Windows ràpid
 
 ```xml
 <features><acpi/><apic/>
@@ -66,109 +133,118 @@ Proposta per a VM noves de Windows:
 </clock>
 ```
 
-La topologia d'un sol socket va bé per a Linux també. Per a VM que ja
-existeixen: un botó «Optimitza per a Windows», amb la VM apagada i sense tocar
-el disc ni la xarxa.
+Validat amb l'esquema de libvirt 12.2. VM que ja existeixen: botó «Optimitza per a
+Windows», amb la VM apagada. Disc: `discard='unmap' detect_zeroes='unmap'`; mesurar
+`cache='none' io='native'` i `iothread` abans de posar-los per defecte.
 
-### B. 3D de Linux (llegit; la millora és a mesurar)
+### 4. 3D de Linux
 
-Avui: la GPU dibuixa → `egl-headless` copia el fotograma a la RAM → SPICE
-l'envia → `virt-viewer` el pinta amb la CPU. A 4K són uns 32 MB per fotograma,
-prop de 2 GB/s a 60 Hz.
+En ordre, triat sol segons la GPU i amb retorn automàtic a l'anterior si falla:
 
-- **Quan `dgpu.state === "main"`** (la torre): SPICE amb
-  `<gl enable='yes' rendernode='…'/>` i escolta local, sense `egl-headless`.
-  El fotograma es comparteix a la GPU. Risc: que el driver de NVIDIA i
-  `virt-viewer` no s'entenguin; llavors, tornar sol al camí d'ara.
-- **Quan és `on`** (portàtil híbrid): la VM dibuixa a la NVIDIA i la pantalla
-  és de la Intel. Compartir entre dues GPU és el que es trenca. Cal comparar
-  el camí d'ara amb dibuixar directament a la iGPU, que pot anar més fluid.
-- **Ús normal d'escriptori Linux**: avui, sense el botó, tot es dibuixa amb la
-  CPU (llvmpipe). Proposta: opció «3D» per VM, activada per defecte a les VM
-  Linux noves si l'equip en té. **El botó «Iniciar amb 3D» es queda.**
-- **Venus (Vulkan)**: la documentació de Mesa demana NVIDIA 570.86 o posterior;
-  Collabora explicava el gener de 2025 que encara hi havia problemes amb el
-  driver propietari. Deixar virgl per defecte, provar Venus i, si la VM no
-  arrenca, tornar sol a virgl.
+| GPU que dibuixa | Camí | Requisits |
+|---|---|---|
+| Intel o AMD | **context natiu**: la VM fa servir el driver Mesa real | QEMU ≥ 11.0, virglrenderer ≥ 1.3 (Intel) o 1.1 (AMD), kernel ≥ 6.13; a dins kernel ≥ 6.14 i Mesa ≥ 26.1 (Intel) o 25.0 (AMD) |
+| NVIDIA | **Venus** (Vulkan) amb OpenGL per sobre (Zink) | driver ≥ 570.86, `blob`, `hostmem` |
+| qualsevol | **virgl** (OpenGL), el d'ara | cap |
 
-### C. Guest tools (llegit)
+- **Portàtil (Intel + RTX)**: provar el context natiu a la Intel, que a més és la
+  que porta la pantalla. Pot ser el més fluid de tots.
+- **Torre (RTX 5080)**: Venus i virgl, amb SPICE GL (`<gl enable='yes'/>`, escolta
+  local) per no copiar cada fotograma per la CPU.
+- 3D activat per defecte a les VM Linux noves. **El botó «Iniciar amb 3D» es
+  queda.**
+- Si `virt-viewer` amb SPICE GL no va fi amb NVIDIA, l'alternativa és un visor
+  propi en Rust sobre la pantalla D-Bus de QEMU. És feina gran: només si les
+  mesures ho demanen.
 
-- **Windows**: `virtio-win-guest-tools.exe` ja és a l'ISO, però ningú l'executa.
-  Amb una instal·lació desatesa (`autounattend.xml` en una ISO petita feta amb
-  `xorriso`) Windows carrega els drivers virtio durant la instal·lació i
-  executa les eines al primer inici. Això també permet passar a disc i xarxa
-  virtio, i per tant arregla la resta del punt A.
-- **Linux**: falten `spice-vdagent` i `qemu-guest-agent`. Proposta: una ISO
-  petita amb un script que detecta la distribució i els instal·la.
-- **Botó «Insereix les guest tools»** al costat d'Expulsa, al gestor i al panell
-  de la barra, per a Windows i Linux.
-- Dependència nova: `libisoburn` (Arch) i `xorriso` (NixOS). La ISO amb
-  respostes conté la contrasenya de l'usuari de Windows: s'ha d'esborrar quan
-  acaba la instal·lació i amb la VM.
+### 5. 3D de Windows sense passthrough
 
-### D. Disc (llegit)
+Aquí el document anterior s'havia quedat curt. Durant el 2026 han sortit drivers
+que porten Direct3D de Windows a la GPU de l'equip, que la continua fent servir:
 
-- Cap disc té `discard='unmap'`: l'espai que esborra el convidat no torna mai a
-  l'equip. Afegir `discard='unmap' detect_zeroes='unmap'` a les VM noves.
-- A mesurar: `cache='none' io='native'` i un `iothread` per al disc virtio. En
-  btrfs (habitual a CachyOS) cal mesurar-ho abans de posar-ho per defecte.
+| Projecte | Què dona | Què demana |
+|---|---|---|
+| [vgpu3d](https://github.com/fastchain/vgpu3d) | D3D 9 a 12, Vulkan, OpenGL. Diu 25.105 punts a GravityMark amb una RTX 4090 | Windows 11 x64, QEMU ≥ 9.2 **sense modificar**, Venus |
+| [Triton / viogpu3d](https://github.com/utmapp/viogpu-wddm) | D3D 11 i 12. Compila també per a Windows 10 | QEMU i virglrenderer modificats |
+| [vDx](https://github.com/gkoha/vDx) | D3D 11 i 12, provat en una RTX 4060 de portàtil | QEMU, virglrenderer i altres modificats |
 
-### E. 3D a Windows
+**Recomanació: vgpu3d com a opció «3D per a Windows (experimental)» per VM,
+apagada per defecte.** És l'únic que va amb el QEMU de la distribució. Abans
+d'oferir-lo, provar-lo a la RTX 5080 en una VM temporal. El que s'ha de dir clar a
+la pantalla:
 
-- `viogpu3d` continua sent experimental (la PR 943 de virtio-win no consta com a
-  fusionada) i demana drivers signats en mode de prova. No recomanat.
-- Passthrough: ja està fet i només s'ofereix amb dues GPU. A la torre, si el
-  processador té gràfics integrats, la pantalla podria anar a la iGPU i la RTX
-  a la VM. Llavors l'escriptori perd la RTX mentre la VM corre.
-- A mesurar al portàtil: grups IOMMU i si la NVIDIA té alguna sortida de vídeo.
+- Driver sense signatura de Microsoft: Windows en mode de prova, amb marca
+  d'aigua i sense Secure Boot. Jocs amb antitrampes: no.
+- Demana `seccomp_sandbox = 0` a QEMU: treu una capa de protecció a **totes** les
+  VM. Buscar primer si es pot limitar a una sola.
+- El mateix autor diu que és un prototip fet amb IA i que no n'entén l'interior.
+  No distribuir-lo dins de Vexyon sense revisar llicències (porta fitxers del WDK
+  de Microsoft); millor baixar-lo del seu repositori amb versió i SHA-256 fixats.
+- Va per sota de la GPU real i gasta CPU, sobretot a 4K.
 
-## El que has de decidir
+Windows 10 i Server: sense 3D fins que Triton funcioni amb un QEMU normal.
+Màxim rendiment a Windows: passthrough, que ja existeix i necessita dues GPU.
+Partir la Intel del portàtil (SR-IOV): massa verd per ara amb Windows 11.
+
+## Ordre de feina
+
+| Fase | Què | Es dona per feta quan |
+|---|---|---|
+| 0 | Mirar versions i maquinari, mesurar com està | hi ha una taula amb números |
+| 1 | Windows ràpid + vídeo virtio + instal·lació desatesa | Windows 11 i Server 2022 queden a l'escriptori sense tocar res, i la pantalla segueix la finestra |
+| 2 | Guest tools de Linux, detecció, disc automàtic i botons | Ubuntu, Debian, Kali Xfce, Fedora i Arch segueixen la finestra |
+| 3 | Fitxers: arrossegar i Ctrl+C / Ctrl+V en els dos sentits | un fitxer d'1 GB i una carpeta amb accents arriben idèntics (SHA-256) en els quatre casos |
+| 4 | 3D de Linux automàtic i sense còpies | les animacions de Kali i Arch van a 60 Hz, o se sap què ho impedeix |
+| 5 | 3D de Windows experimental | dxdiag mostra Direct3D i l'escriptori va fluid a la torre |
+
+Cada fase es puja sencera i provada abans de començar la següent.
+
+## Què has de decidir
 
 | Pregunta | Recomanació |
 |---|---|
-| Instal·lació de Windows desatesa? | Sí, com a casella de l'assistent, activada per defecte i amb usuari i contrasenya demanats allà |
-| 3D per defecte a les VM Linux noves? | Sí, si l'equip té GPU compatible, i mantenint el botó |
-| «Optimitza» automàticament les VM que ja tens? | No: només amb el botó i la VM apagada |
-| Venus per defecte? | No, fins que vagi bé a la teva RTX |
-| Passthrough a la torre? | Només si vols jugar dins de Windows |
+| Mode de prova de Windows i menys aïllament de QEMU a canvi de 3D? | Només a les VM on ho activis |
+| Usuari i contrasenya de les instal·lacions desateses | Demanar-los a l'assistent |
+| Canviar les VM que ja tens | Només amb un botó, apagades i amb còpia de la definició |
 
-## Com mesurar-ho
+## Com provar-ho
 
-Sempre amb VM de prova, mai amb `Ryoku2` ni cap altra que ja existeixi, i
-esborrant-les al final. Sense reiniciar el compositor ni la sessió.
+VM de prova que es creen i s'esborren. Mai `Ryoku2` ni cap altra que existeixi. Sense
+reiniciar el compositor ni la sessió.
 
-1. **Windows abans i després del punt A**: temps d'arrencada, CPU de l'equip amb
-   Windows en repòs (`top`, 2 minuts) i `winsat disk`.
-2. **Linux 3D**: `glmark2` i un vídeo a pantalla completa a 4K amb quatre camins:
-   sense 3D, l'actual, SPICE GL i la iGPU. Apuntar fotogrames i CPU de `qemu` i
-   de `virt-viewer`.
-3. **Venus**: `vulkaninfo --summary` i `vkmark` dins del convidat.
-4. **Disc**: `fio` dins del convidat i mida del qcow2 després d'esborrar 5 GB.
+- Windows: temps d'arrencada, CPU de l'equip amb Windows en repòs, `winsat disk`.
+- 3D: `glmark2`, `vkmark` i un vídeo a pantalla completa; fotogrames i CPU de
+  `qemu` i del visor. Mirar que l'equip continua fluid mentrestant.
+- Pantalla: redimensionar, pantalla completa, dos monitors i escala.
+- Disc: `fio` i mida del qcow2 després d'esborrar 5 GB.
 
 ## Text per enganxar a Claude Code en local
 
 ```text
-Llegeix AGENTS.md, les últimes entrades de PROJECT_STATE.md i docs/VM_ANALISI.md.
-Treballa només a main, als dos repos (vexyon_shell i vexyon_shell_nixos), amb els
-fitxers compartits idèntics.
+Llegeix AGENTS.md, les últimes entrades de PROJECT_STATE.md i docs/VM_ANALISI.md
+sencer: és el que vull per a les màquines virtuals. Treballa només a main, als dos
+repos (vexyon_shell i vexyon_shell_nixos), amb els fitxers compartits idèntics.
 
-Primer, sense tocar codi: mira el maquinari (GPU, driver, IOMMU, pantalla, sistema
-de fitxers de /var/lib/libvirt/images, versions de qemu, libvirt, virglrenderer i
-virt-viewer) i fes les mesures de «Com mesurar-ho» amb VM de prova que crees i
-esborres tu. No toquis Ryoku2 ni cap VM que ja existeixi, ni reiniciïs el
-compositor o la sessió.
+Comença per la fase 0 sense tocar codi: maquinari, GPU i driver, versions de QEMU,
+libvirt, virglrenderer, Mesa i virt-viewer, sistema de fitxers dels discos, i les
+mesures de «Com provar-ho». Fes servir només VM de prova que creïs i esborris tu. No
+toquis Ryoku2 ni cap VM que ja existeixi, ni reiniciïs el compositor o la sessió.
+Ensenya'm la taula i pregunta'm «Què has de decidir».
 
-Després ensenya'm una taula amb els resultats i què en recomanes, i pregunta'm les
-decisions de «El que has de decidir». Amb les meves respostes, fes A, B, C i D en
-aquest ordre, mantenint el botó «Iniciar amb 3D», amb els paquets nous als dos
-instal·ladors, textos en castellà a I18n.qml i README, CHANGELOG i PROJECT_STATE
-al dia. Digues què has provat de debò i què no.
+Després fes les fases 1 a 5 en ordre, tot seguit. Cada fase: codi, prova real, textos
+en castellà, paquets als dos instal·ladors, README, CHANGELOG, PROJECT_STATE, commit i
+push. Comprova les dades marcades com a «web» abans de refiar-te'n. El botó «Iniciar
+amb 3D» es queda. Els programes nous, en Rust. Si una cosa no es pot fer, digues-ho amb
+la prova i segueix amb la resta.
 ```
 
 ## Fonts
 
-- Venus i versió de NVIDIA: <https://docs.mesa3d.org/drivers/venus.html>
-- Problemes de Venus amb NVIDIA (gener 2025):
-  <https://www.collabora.com/news-and-blog/blog/2025/01/15/the-state-of-gfx-virtualization-using-virglrenderer/>
-- virtio-gpu a QEMU: <https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html>
-- viogpu3d: <https://github.com/virtio-win/kvm-guest-drivers-windows/pull/943>
+- Requisits del context natiu i de Venus: documentació de virtio-gpu de QEMU,
+  <https://github.com/qemu/qemu/blob/master/docs/system/devices/virtio/virtio-gpu.rst>;
+  l'opció `drm_native_context` hi és des de la versió 11.0.
+- Venus i NVIDIA: <https://docs.mesa3d.org/drivers/venus.html>
+- Servei de resolució de Windows: <https://issues.redhat.com/browse/RHEL-145606>
+- Agent SPICE de Windows mantingut per la comunitat: <https://github.com/nefarius/vd_agent>
+- Mida de pantalla a Xfce: <https://github.com/seife/spice-autorandr>
+- SR-IOV d'Intel: <https://www.phoronix.com/news/Intel-SR-IOV-PTL-ARL-State>
