@@ -779,6 +779,7 @@ FloatingWindow {
         property alias text: fi.text
         property string placeholder: ""
         property bool numeric: false
+        property bool secret: false
         property bool valid: true
         // "" = campo normal; "file"/"folder"/"save" añaden un botón de examinar
         // que abre el gestor de archivos de Vexyon como selector
@@ -824,6 +825,7 @@ FloatingWindow {
                     clip: true
                     verticalAlignment: TextInput.AlignVCenter
                     validator: fld.numeric ? intVal : null
+                    echoMode: fld.secret ? TextInput.Password : TextInput.Normal
                     activeFocusOnTab: true
                     onAccepted: fld.accepted()
                     Keys.onEscapePressed: fld.escaped()
@@ -2126,6 +2128,37 @@ FloatingWindow {
                                         text: I18n.t("This VM is running. Memory and vCPUs apply live where libvirt allows it; everything else on this page takes effect on next boot.")
                                     }
 
+                                    // ---- instalación en marcha / «Optimizar» ----
+                                    Note {
+                                        visible: (Vm.detail.install || "") !== ""
+                                        text: Vm.detail.install === "windows" || Vm.detail.install === "linux"
+                                              ? I18n.t("The system will be installed by itself the first time this VM starts.")
+                                              : I18n.t("The system is being installed by itself. Do not turn the VM off; when it finishes, its discs are taken out and the one with your password is deleted.")
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        visible: vm.selWin && !Vm.detail.tuned && (Vm.detail.install || "") === ""
+                                        spacing: 8
+                                        Sec { text: I18n.t("OPTIMIZE") }
+                                        Note {
+                                            text: I18n.t("This VM was made without what makes Windows fast: Hyper-V enlightenments, a single processor with several cores, its clock in local time, the virtio display that follows the window, and giving back the disk space it frees. Optimize adds it; the disk and the network card stay as they are. The current definition is saved first. Then run the guest tools disc inside Windows, for the display's driver.")
+                                        }
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            ActBtn {
+                                                glyph: Icons.check; label: I18n.t("Optimize"); tint: Theme.teal
+                                                enabled: !Vm.busy && !vm.running
+                                                onClicked: Vm.optimize(vm.selected)
+                                            }
+                                        }
+                                        Note {
+                                            visible: vm.running
+                                            tone: "warn"
+                                            text: I18n.t("Shut the VM down first.")
+                                        }
+                                    }
+
                                     Sec { text: I18n.t("MEMORY AND CPU") }
                                     RowLayout {
                                         Layout.fillWidth: true
@@ -2500,6 +2533,13 @@ FloatingWindow {
                                                             [ { key: "iso", label: I18n.t("Path to an .iso file"), value: "", pick: "file", pickKind: "iso" } ],
                                                             I18n.t("Insert"),
                                                             function(v) { if (v.iso !== "") Vm.insertCd(vm.selected, modelData.target, v.iso); })
+                                                    }
+                                                    ActBtn {
+                                                        glyph: Icons.download; label: I18n.t("Insert guest tools")
+                                                        tint: Theme.teal
+                                                        visible: Vm.guestToolsIso !== "" && modelData.path === ""
+                                                        enabled: !Vm.busy
+                                                        onClicked: Vm.insertGuestTools(vm.selected)
                                                     }
                                                     ActBtn {
                                                         glyph: Icons.close; label: I18n.t("Eject")
@@ -2932,13 +2972,8 @@ Fold {
                                     //  que es exactamente el área de dibujo de la ventana.
                                     Note { text: I18n.t("On a Linux guest, virtio-gpu is what makes the display follow the window size. QXL cannot do it in a Wayland session — spice-vdagent changes the mode through XRandR, which Wayland does not have.") }
                                     Note {
-                                        visible: Vm.detail.video && Vm.detail.video.model !== "virtio"
-                                        text: I18n.t("For a Windows guest keep QXL: virtio-gpu has no built-in Windows driver, and QXL is the one the SPICE guest tools bring a driver for.")
-                                    }
-                                    Note {
-                                        visible: Vm.detail.video && Vm.detail.video.model === "virtio"
-                                        tone: "warn"
-                                        text: I18n.t("Windows has no built-in driver for virtio-gpu — a Windows guest falls back to the basic adapter at a fixed resolution. Use QXL there.")
+                                        visible: vm.selWin
+                                        text: I18n.t("Windows follows the window with virtio-gpu too, once the guest tools are installed inside: they bring its driver and the service that changes the resolution. Without them it stays at a fixed one.")
                                     }
                                 }
                                 ColumnLayout {
@@ -3014,7 +3049,7 @@ Fold {
                                     //  El ISO lo instala el módulo / el instalador; aquí solo se mete.
                                     Sec { text: I18n.t("GUEST TOOLS") }
                                     Note {
-                                        text: I18n.t("Windows: open the guest tools disc inside the VM and run virtio-win-guest-tools.exe. It installs the virtio drivers (disk, network, display), the SPICE agent (shared clipboard, auto-resize, files dropped on the window) and the QEMU guest agent. New Windows VMs made here already have the disc in a drive.")
+                                        text: I18n.t("Windows: open the guest tools disc inside the VM and run vexyon-guest.exe. It installs the virtio drivers (disk, network, display), the SPICE agent (shared clipboard, files dropped on the window), the QEMU guest agent and shared folders. VMs that install by themselves already get all of it.")
                                     }
                                     Flow {
                                         Layout.fillWidth: true
@@ -3036,17 +3071,15 @@ Fold {
                                         text: I18n.t("The guest tools disc (virtio-win) is missing on this computer. Re-run Vexyon's installer (Arch) or rebuild (NixOS) to put it back.")
                                     }
                                     Note {
-                                        text: I18n.t("Linux: install spice-vdagent (clipboard, auto-resize, dropped files) and qemu-guest-agent inside the guest; desktop distributions usually include them.")
+                                        text: I18n.t("Linux never runs a disc by itself. With the disc in, this once, in a terminal inside the VM (Debian, Ubuntu, Kali, Fedora, Arch, openSUSE, Alpine; on NixOS it shows what to add to its configuration):")
                                     }
-                                    Note {
-                                        text: I18n.t("Debian / Ubuntu:") + "  sudo apt install spice-vdagent qemu-guest-agent"
-                                    }
-                                    Note {
-                                        text: I18n.t("Arch / Ryoku Linux:") + "  sudo pacman -S spice-vdagent qemu-guest-agent"
-                                              + "  ·  sudo systemctl enable --now spice-vdagentd qemu-guest-agent"
-                                    }
-                                    Note {
-                                        text: I18n.t("Fedora / RHEL:") + "  sudo dnf install spice-vdagent qemu-guest-agent"
+                                    TextEdit {
+                                        Layout.fillWidth: true
+                                        text: Vm.toolsLinuxCommand
+                                        readOnly: true; selectByMouse: true
+                                        color: Theme.text; wrapMode: TextEdit.WrapAnywhere
+                                        selectionColor: Theme.accent; selectedTextColor: Theme.onAccent
+                                        font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 2
                                     }
 
                                     Sec { text: I18n.t("CLIPBOARD AND AUTO-RESIZE") }
@@ -3069,11 +3102,12 @@ Fold {
                                         text: I18n.t("Needs the SPICE agent running INSIDE the guest (the guest tools above). Without it neither the shared clipboard nor the display resizing to fill the window can work — the host side alone is not enough.")
                                     }
                                     Note {
-                                        text: I18n.t("Auto-resize also needs the right display for the guest: virtio-gpu for Linux, QXL for Windows (above). New VMs made here pick it automatically.")
+                                        text: I18n.t("Auto-resize also needs the virtio-gpu display (above). New VMs made here have it.")
                                     }
                                     Fold {
                                         Repeater {
                                             model: [
+                                                { l: I18n.t("Copy and paste files with Ctrl+C / Ctrl+V, both ways (Vexyon Guest Tools)"), on: Vm.hasFiles, f: function(v) { Vm.setFiles(vm.selected, v); } },
                                                 { l: I18n.t("SPICE agent channel"), on: Vm.hasSpiceAgent, f: function(v) { Vm.setSpiceAgent(vm.selected, v); } },
                                                 { l: I18n.t("QEMU guest agent channel (IP addresses, clean shutdown)"), on: Vm.hasGuestAgent, f: function(v) { Vm.setGuestAgent(vm.selected, v); } },
                                                 { l: I18n.t("Drop files on the VM window to copy them in"), on: Vm.fileTransferOn, f: function(v) { Vm.setFileTransfer(vm.selected, v); } }
@@ -3931,11 +3965,95 @@ Fold {
                                 target: cIso
                                 function onTextChanged() {
                                     if (!cOs.touched) cOs.value = Vm.guessOsType(cIso.text);
+                                    Vm.inspectIso(cIso.text.trim());
+                                }
+                            }
+                            //  Lo que dice el propio disco manda sobre su nombre, y
+                            //  propone un tamaño con el que ese sistema va bien
+                            //  (si nadie ha escrito otro).
+                            Connections {
+                                target: Vm
+                                function onIsoInfoChanged() {
+                                    var i = Vm.isoInfo;
+                                    if (!vm.creating || i.os === "") return;
+                                    if (!cOs.touched) cOs.value = i.os;
+                                    cEdition.value = "" + i.edition;
+                                    cDesk.value = i.family === "kali" ? "xfce" : i.family === "arch" ? "kde" : "gnome";
+                                    if (cMem.text === "2048") cMem.text = "4096";
+                                    if (cCpu.text === "2") cCpu.text = "4";
+                                    if (["20", "40", "64"].indexOf(cDisk.text) !== -1) cDisk.text = i.os === "linux" ? "40" : "64";
                                 }
                             }
                         }
                         Field { id: cIso; label: I18n.t("Installation ISO (optional)"); pick: "file"; pickKind: "iso"
                                 placeholder: Quickshell.env("HOME") + "/…/linux.iso" }
+
+                        // ---- instalación automática ----
+                        //  Solo si el disco es uno que se sabe responder
+                        //  (vexyon-vm-install inspect). Lo demás, como siempre.
+                        ColumnLayout {
+                            id: cAutoBox
+                            readonly property bool can: Vm.isoInfo.auto && Vm.isoInfo.path === Vm.expandPath(cIso.text.trim()) && cIso.text.trim() !== ""
+                            readonly property bool on: can && cAuto.checked
+                            Layout.fillWidth: true
+                            visible: can
+                            spacing: 8
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: I18n.t("Install by itself") + " · " + Vm.isoInfo.name
+                                    color: Theme.text; wrapMode: Text.Wrap
+                                    font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 1
+                                }
+                                Toggle { id: cAuto; checked: true; onToggled: function(v) { cAuto.checked = v; } }
+                            }
+                            Note {
+                                text: cAutoBox.on
+                                      ? I18n.t("Nothing to answer: the system is installed, with this user, its drivers and the guest tools. The whole virtual disk is used. It takes from 5 to 30 minutes; Linux needs a network, except on complete discs.")
+                                      : I18n.t("The installer will ask its questions in the VM's window.")
+                            }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                visible: cAutoBox.on
+                                columns: createCol.width < 380 ? 1 : 2
+                                columnSpacing: 8
+                                rowSpacing: 8
+                                Field { id: cUser; label: I18n.t("User"); placeholder: Quickshell.env("USER") || "user"
+                                        text: (Quickshell.env("USER") || "").toLowerCase()
+                                        valid: text === "" || /^[a-z][a-z0-9_-]{0,19}$/.test(text) }
+                                Field { id: cPass; label: I18n.t("Password"); secret: true }
+                            }
+                            Text {
+                                visible: cAutoBox.on && Vm.isoInfo.editions.length > 1
+                                text: I18n.t("Edition"); color: Theme.subtext0
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 2
+                            }
+                            Segmented {
+                                id: cEdition
+                                Layout.fillWidth: true
+                                visible: cAutoBox.on && options.length > 1
+                                value: ""
+                                options: Vm.isoInfo.editions.map(function(e) {
+                                    return { key: "" + e.index, label: e.name.replace(/^Windows (Server )?/, "") + (e.core && !/core/i.test(e.name) ? " (" + I18n.t("no desktop") + ")" : "") }; })
+                                onPicked: function(k) { cEdition.value = k; }
+                            }
+                            Text {
+                                visible: cDesk.visible
+                                text: I18n.t("Desktop"); color: Theme.subtext0
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 2
+                            }
+                            Segmented {
+                                id: cDesk
+                                Layout.fillWidth: true
+                                visible: cAutoBox.on && Vm.isoInfo.desktops
+                                value: "gnome"
+                                options: [ { key: "gnome", label: "GNOME" }, { key: "kde", label: "KDE Plasma" },
+                                           { key: "xfce", label: "Xfce" }, { key: "none", label: I18n.t("None (text only)") } ]
+                                onPicked: function(k) { cDesk.value = k; }
+                            }
+                        }
 
                         // En estrecho se apilan; en ancho van en fila.
                         GridLayout {
@@ -3967,7 +4085,10 @@ Fold {
                         }
                         Note {
                             visible: cOs.value !== "linux"
-                            text: cOs.value === "win11"
+                            text: Vm.virtioIso !== "" && cIso.text.trim() !== "" && cChip.value === "q35"
+                                  ? I18n.t("Windows: disk and network card are virtio, the fast ones. Their drivers go on a small disc that Windows' setup reads by itself.")
+                                      + (cOs.value === "win11" ? " " + I18n.t("It also gets a 2.0 TPM and UEFI, which Windows 11 refuses to install without.") : "")
+                                  : cOs.value === "win11"
                                   ? I18n.t("Windows 11: the disk goes on SATA and the network card is e1000e (Windows has no built-in virtio driver for either), plus a 2.0 TPM and UEFI, which its setup refuses to continue without.")
                                   : I18n.t("Windows: the disk goes on SATA and the network card is e1000e. Windows has no built-in virtio driver for either, so with virtio the installer shows no disk and the guest gets no network.")
                         }
@@ -4081,6 +4202,7 @@ Fold {
                                 enabled: !Vm.busy && cName.text !== "" && cName.valid
                                          && cMem.text !== "" && cCpu.text !== "" && cDisk.text !== ""
                                          && (cNet.value !== "bridged" || Vm.lanState === "ok")
+                                         && (!cAutoBox.on || (cUser.text !== "" && cUser.valid && cPass.text !== ""))
                                 onClicked: {
                                     vm.newName = cName.text;
                                     var nm = cNet.value;
@@ -4097,8 +4219,12 @@ Fold {
                                         machine: cChip.value,
                                         bus: cBus.value === "auto" ? "" : cBus.value,
                                         nicModel: cNicModel.value === "auto" ? "" : cNicModel.value,
-                                        tpm: cTpm.checked
+                                        tpm: cTpm.checked,
+                                        auto: cAutoBox.on ? { user: cUser.text, password: cPass.text,
+                                                              edition: parseInt(cEdition.value, 10) || 0,
+                                                              desktop: Vm.isoInfo.desktops ? cDesk.value : "" } : null
                                     });
+                                    cPass.text = "";
                                 }
                             }
                             ActBtn { label: I18n.t("Cancel"); onClicked: vm.creating = false }

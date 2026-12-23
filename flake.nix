@@ -13,6 +13,8 @@
       packages = forAllSystems (pkgs: rec {
         vexyon-shell = pkgs.callPackage ./nix/package.nix { };
         default = vexyon-shell;
+        # Lo que corre dentro de las VMs (ver nix/guest.nix).
+        guest-tools = import ./nix/guest.nix { };
       });
 
       nixosModules = {

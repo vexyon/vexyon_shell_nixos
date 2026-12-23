@@ -8,8 +8,29 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
 
 ## [Unreleased]
 
+### Added
+
+- **Windows installs itself.** Pick a Windows 10, 11 or Server ISO in the
+  creation wizard, write a user and a password, choose the edition if the disc
+  has several, and it ends at the desktop with its drivers and the guest tools
+  in place. The disc with the password is taken out and deleted when it
+  finishes.
+- **Fast Windows VMs.** New ones get virtio disk and network from the start,
+  Hyper-V enlightenments, one processor with several cores, a clock in local
+  time and disk space given back when files are deleted. Existing ones: System →
+  **Optimize**, with the VM off; the previous definition is saved first.
+- **The display of Windows follows the window**, at any size, with the virtio
+  display and the guest tools.
+
 ### Fixed
 
+- **NixOS: the guest tools disc was never there.** The module built it but did
+  not link it into the system, so no Windows VM got it.
+- **Arch: "Start with 3D acceleration" never showed up**, since the GPU
+  detection became a native program.
+- **The number of vCPUs** of a VM can go over the one it was created with.
+- A Windows VM no longer falls asleep by itself (it did not wake up again), and
+  Resume wakes one that did.
 - **Black screen on fullscreen video in Brave Origin** (and Opera, Helium,
   Thorium, ungoogled-chromium, Yandex and the Flatpak builds): the exception
   for Chromium browsers did not know their window names. Web apps are

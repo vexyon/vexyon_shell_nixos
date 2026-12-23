@@ -7,6 +7,7 @@
   rustPlatform,
   pkg-config,
   dbus,
+  libvirt,
 }:
 
 rustPlatform.buildRustPackage {
@@ -22,8 +23,15 @@ rustPlatform.buildRustPackage {
   nativeBuildInputs = [ pkg-config ];
   buildInputs = [ dbus ];
 
+  # También rust/viewer, la biblioteca que carga virt-viewer (lib/).
+  cargoBuildFlags = [ "--workspace" ];
+  cargoTestFlags = [ "--workspace" ];
+
   # Las pocas diferencias de plataforma (rutas del greeter, del portal…).
   env.VEXYON_PLATFORM = "nixos";
+  # vexyon-vm-link carga libvirt al abrir la ventana de una VM (dlopen, no la
+  # enlaza): aquí no hay /usr/lib donde buscarla.
+  env.VEXYON_LIBVIRT = "${libvirt}/lib/libvirt.so.0";
 
   meta = {
     description = "Vexyon's helper programs";

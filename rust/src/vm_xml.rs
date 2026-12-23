@@ -99,6 +99,12 @@ fn info(root: &El) -> String {
         }
     }
     rec(&mut o, "@@OS", &[kind]);
+    let own = root.find("metadata").and_then(|m| m.kids.iter().find(|k| k.name == qn(VX_NS, "vm")));
+    rec(&mut o, "@@INSTALL", &[at(own, "install")]);
+    rec(&mut o, "@@TOOLS", &[at(own, "tools")]);
+    // Tuned for its system? What Optimize would change shows up here.
+    let hv = root.find("features").and_then(|f| f.find("hyperv")).is_some_and(|h| h.has("stimer"));
+    rec(&mut o, "@@TUNED", &[if hv { "1" } else { "0" }]);
     for c in dev.find_all("controller") {
         rec(&mut o, "@@CTRL", &[c.at("type"), c.at("index"), c.at("model")]);
     }
@@ -121,7 +127,8 @@ fn info(root: &El) -> String {
         rec(&mut o, "@@FIRMWARE", &[fw]);
     }
     for c in dev.find_all("channel") {
-        rec(&mut o, "@@CHAN", &[at(c.find("target"), "name"), c.at("type")]);
+        // state: only in the XML of a running VM
+        rec(&mut o, "@@CHAN", &[at(c.find("target"), "name"), c.at("type"), at(c.find("target"), "state")]);
     }
     for f in dev.find_all("filesystem") {
         rec(&mut o, "@@FS", &[
@@ -490,6 +497,12 @@ fn guest_agent(root: &mut El, a: Args) -> Res {
 
 /// webdav on|off — share a folder FROM THE WINDOW of the VM (spice-webdavd
 /// inside the guest).
+/// The port of Vexyon's guest tools: files copied and dropped, both ways.
+const FILES_PORT: &str = "org.vexyon.guest.0";
+fn files(root: &mut El, a: Args) -> Res {
+    channel(root, arg(a, 0)? == "on", FILES_PORT, "unix", false)
+}
+
 fn webdav(root: &mut El, a: Args) -> Res {
     channel(root, arg(a, 0)? == "on", WEBDAV, "spiceport", true)
 }
@@ -848,9 +861,170 @@ fn clone(root: &mut El, a: Args) -> Res {
     Ok(())
 }
 
-const ORDERS: &str = "boot|clipboard|clone|controller-add|cpu|desc|disk-repath|filetransfer|firmware|fs-add|\
-fs-del|gl3d|gpu3d|guest-agent|iface-get|iface-retarget|info|nic-bridge|nic-mac|nic-model|nic-network|nic-user|\
-pci-add|pci-del|pci-list|pf-set|rename|scsi-virtio|sound|spice-agent|tpm|usb-add|usb-del|usbredir|video|vram|webdav";
+// ---- tuning for the guest system, unattended installation -------------------------
+
+fn vx(root: &mut El) -> &mut El {
+    root.ensure("metadata").ensure_name(qn(VX_NS, "vm"))
+}
+
+/// vcpus N — and the topology with them: libvirt refuses a processor count
+/// that the topology does not add up to. Cores change, the rest stays.
+fn vcpus(root: &mut El, a: Args) -> Res {
+    let n: u32 = arg(a, 0)?.parse().ok().filter(|n| (1..=512).contains(n)).ok_or("número no válido")?;
+    let v = root.ensure("vcpu");
+    v.text = n.to_string();
+    v.unset("current");
+    root.remove_all("vcpus");
+    if let Some(t) = root.find_mut("cpu").and_then(|c| c.find_mut("topology")) {
+        let threads = t.at("threads").parse::<u32>().unwrap_or(1).max(1);
+        let (cores, threads) = if n.is_multiple_of(threads) { (n / threads, threads) } else { (n, 1) };
+        for (k, v) in [("sockets", 1), ("dies", 1), ("clusters", 1), ("cores", cores), ("threads", threads)] {
+            if k == "sockets" || k == "cores" || k == "threads" || t.get(k).is_some() {
+                t.set(k, &v.to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What the guest deletes is given back to this computer's disk.
+fn discard(root: &mut El) {
+    for d in devices(root).find_all_mut("disk") {
+        if d.get("device").unwrap_or("disk") == "disk" {
+            let r = d.ensure("driver");
+            r.set("discard", "unmap");
+            r.set("detect_zeroes", "unmap");
+        }
+    }
+}
+
+/// tune windows|linux — the definition a VM of that system should have. New
+/// VMs go through here as well as the Optimize button, so both get the same.
+/// Never touches what a guest already installed depends on to start: the bus
+/// of its disk, the model of its network card, its firmware.
+fn tune(root: &mut El, a: Args) -> Res {
+    let win = match arg(a, 0)? {
+        "windows" => true,
+        "linux" => false,
+        o => return Err(format!("sistema desconocido: {o}")),
+    };
+    discard(root);
+    // No sleep offered: a guest that suspends by itself looks switched off
+    // from outside, and Windows did not wake up again (measured, QEMU 11.1).
+    let pm = root.ensure("pm");
+    for k in ["suspend-to-mem", "suspend-to-disk"] {
+        pm.ensure(k).set("enabled", "no");
+    }
+    channel(root, true, FILES_PORT, "unix", false)?;
+    for v in devices(root).find_all_mut("video") {
+        let m = v.ensure("model");
+        if ["qxl", "vga", "cirrus", "vmvga", "bochs"].contains(&m.at("type")) {
+            m.set("type", "virtio");
+            for k in ["ram", "vgamem", "vram64", "vram"] {
+                m.unset(k);
+            }
+            v.remove_all("address");
+        }
+    }
+    if !win {
+        return Ok(());
+    }
+    // Hyper-V enlightenments: Windows knows it is a guest and stops waiting
+    // for timers, interrupts and locks as if it owned the processor.
+    let h = root.ensure("features").ensure("hyperv");
+    h.set("mode", "custom");
+    for k in ["relaxed", "vapic", "spinlocks", "vpindex", "runtime", "synic", "stimer", "reset", "frequencies", "tlbflush", "ipi"] {
+        h.ensure(k).set("state", "on");
+    }
+    h.ensure("spinlocks").set("retries", "8191");
+    // One socket: client Windows uses two at most, whatever the vCPUs.
+    let n: String = root.child_text("vcpu").trim().to_string();
+    if !root.has("cpu") {
+        root.push(El::new("cpu").with(&[("mode", "host-passthrough")]));
+    }
+    let c = root.ensure("cpu");
+    if !c.has("topology") && n.parse::<u32>().is_ok() {
+        c.push(El::new("topology").with(&[("sockets", "1"), ("cores", &n), ("threads", "1")]));
+    }
+    // Windows keeps the hardware clock in local time.
+    let c = root.ensure("clock");
+    for k in ["adjustment", "basis", "timezone", "start"] {
+        c.unset(k);
+    }
+    c.set("offset", "localtime");
+    for (name, k, v) in [("rtc", "tickpolicy", "catchup"), ("pit", "tickpolicy", "delay"), ("hpet", "present", "no"), ("hypervclock", "present", "yes")] {
+        c.remove_if(|t| t.is("timer") && t.at("name") == name);
+        c.push(El::new("timer").with(&[("name", name), (k, v)]));
+    }
+    Ok(())
+}
+
+/// install STATE|none — where an unattended installation is (see Vm.qml).
+fn install(root: &mut El, a: Args) -> Res {
+    match arg(a, 0)? {
+        "none" => vx(root).unset("install"),
+        s => vx(root).set("install", s),
+    }
+    Ok(())
+}
+
+/// tools on|off — whether to tell that the guest tools are missing.
+fn tools(root: &mut El, a: Args) -> Res {
+    match arg(a, 0)? {
+        "off" => vx(root).set("tools", "off"),
+        _ => vx(root).unset("tools"),
+    }
+    Ok(())
+}
+
+/// install-boot KERNEL INITRD CMDLINE_FILE — for `virsh create`: the start
+/// that installs a Linux. Its reboot ends it, or the installer would start
+/// again.
+fn install_boot(root: &mut El, a: Args) -> Res {
+    let line = read_trim(arg(a, 2)?).ok_or("falta la línea de órdenes del instalador")?;
+    let osn = os_node(root)?;
+    osn.remove_all("boot");
+    for (k, v) in [("kernel", arg(a, 0)?), ("initrd", arg(a, 1)?), ("cmdline", line.as_str())] {
+        osn.ensure(k).text = v.to_string();
+    }
+    root.ensure("on_reboot").text = "destroy".into();
+    Ok(())
+}
+
+/// cd-del PATH… — takes away the drives holding those discs.
+fn cd_del(root: &mut El, a: Args) -> Res {
+    arg(a, 0)?;
+    devices(root).remove_if(|d| d.is("disk") && d.at("device") == "cdrom" && a.iter().any(|p| at(d.find("source"), "file") == p));
+    Ok(())
+}
+
+/// cd-add PATH… — a drive for each disc, at the first free SATA places.
+fn cd_add(root: &mut El, a: Args) -> Res {
+    for p in a {
+        let dev = devices(root);
+        let used: Vec<String> = dev.find_all("disk").map(|d| at(d.find("target"), "dev").to_string()).collect();
+        let t = ('a'..='z').map(|c| format!("sd{c}")).find(|t| !used.contains(t)).ok_or("no quedan nombres de destino libres")?;
+        let mut d = El::new("disk").with(&[("type", "file"), ("device", "cdrom")]);
+        d.push(El::new("driver").with(&[("name", "qemu"), ("type", "raw")]));
+        d.push(El::new("source").with(&[("file", p)]));
+        d.push(El::new("target").with(&[("dev", &t), ("bus", "sata")]));
+        d.push(El::new("readonly"));
+        dev.push(d);
+    }
+    Ok(())
+}
+
+/// alias-path ALIAS — from the live XML: the file in that drive.
+fn alias_path(root: &El, alias: &str) -> String {
+    let none = El::new("devices");
+    let dev = root.find("devices").unwrap_or(&none);
+    let hit = dev.find_all("disk").find(|d| at(d.find("alias"), "name") == alias);
+    hit.map(|d| format!("{}\n", at(d.find("source"), "file"))).unwrap_or_default()
+}
+
+const ORDERS: &str = "alias-path|boot|cd-add|cd-del|clipboard|clone|controller-add|cpu|desc|disk-repath|files|filetransfer|firmware|fs-add|\
+fs-del|gl3d|gpu3d|guest-agent|iface-get|iface-retarget|info|install|install-boot|nic-bridge|nic-mac|nic-model|nic-network|nic-user|\
+pci-add|pci-del|pci-list|pf-set|rename|scsi-virtio|sound|spice-agent|tools|tpm|tune|usb-add|usb-del|usbredir|vcpus|video|vram|webdav";
 
 /// One order on one domain: what goes to stdout.
 pub fn run(order: &str, a: Args, xml: &str) -> Result<String, String> {
@@ -863,6 +1037,7 @@ pub fn run(order: &str, a: Args, xml: &str) -> Result<String, String> {
         "info" => return Ok(info(r)),
         "pci-list" => return Ok(pci_hostdevs(r).iter().map(|a| format!("{a}\n")).collect()),
         "iface-get" => return iface_get(r, arg(a, 0)?),
+        "alias-path" => return Ok(alias_path(r, arg(a, 0)?)),
         // From the LIVE XML: same card, slot, vnetN and alias, only another
         // attachment, for `virsh update-device --live`: libvirt moves the tap
         // without unplugging the guest's card.
@@ -875,6 +1050,13 @@ pub fn run(order: &str, a: Args, xml: &str) -> Result<String, String> {
             return iface_get(r, mac);
         }
         "boot" => boot(r, a),
+        "tune" => tune(r, a),
+        "vcpus" => vcpus(r, a),
+        "install" => install(r, a),
+        "tools" => tools(r, a),
+        "install-boot" => install_boot(r, a),
+        "cd-add" => cd_add(r, a),
+        "cd-del" => cd_del(r, a),
         "video" => video(r, a),
         "gpu3d" => gpu3d(r, a),
         "cpu" => cpu(r, a),
@@ -887,6 +1069,7 @@ pub fn run(order: &str, a: Args, xml: &str) -> Result<String, String> {
         "spice-agent" => spice_agent(r, a),
         "guest-agent" => guest_agent(r, a),
         "webdav" => webdav(r, a),
+        "files" => files(r, a),
         "clipboard" => spice_flag(r, "clipboard", "copypaste", arg(a, 0)? == "on"),
         "filetransfer" => spice_flag(r, "filetransfer", "enable", arg(a, 0)? == "on"),
         "usbredir" => usbredir(r, a),
@@ -967,6 +1150,22 @@ mod tests {
         assert!(x.starts_with("<interface type=\"bridge\">"));
         assert!(x.contains("<mac address=\"52:54:00:AA:00:01\" />") && x.contains("<target dev=\"vnet0\" />"));
         assert!(x.contains("<source bridge=\"br0\" />"));
+    }
+
+    #[test]
+    fn tuning_and_installing() {
+        let w = go("tune", &["windows"]).unwrap();
+        for t in ["<stimer state=\"on\" />", "offset=\"localtime\"", "<timer name=\"hpet\" present=\"no\" />"] {
+            assert!(w.contains(t), "{t}");
+        }
+        assert_eq!(run("tune", &["windows".into()], &w).unwrap(), w, "twice is the same as once");
+        let c = run("cd-add", &["/a.iso".into(), "/b.iso".into()], DOM).unwrap();
+        assert!(c.contains("dev=\"sda\"") && c.contains("dev=\"sdb\""));
+        let d = run("cd-del", &["/a.iso".into()], &c).unwrap();
+        assert!(!d.contains("/a.iso") && d.contains("/b.iso"));
+        let v = "<domain><vcpu current='2'>4</vcpu><cpu><topology sockets='2' cores='2' threads='1'/></cpu></domain>";
+        let v = run("vcpus", &["6".into()], v).unwrap();
+        assert!(v.contains("<vcpu>6</vcpu>") && v.contains("sockets=\"1\" cores=\"6\" threads=\"1\""), "{v}");
     }
 
     #[test]

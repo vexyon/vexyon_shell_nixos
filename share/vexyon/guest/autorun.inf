@@ -1,0 +1,4 @@
+[autorun]
+open=vexyon-guest.exe
+label=Vexyon Guest Tools
+action=Install the Vexyon Guest Tools

@@ -113,6 +113,7 @@ Singleton {
         return false;
     }
     readonly property bool hasGuestAgent: root.hasChannel("org.qemu.guest_agent.0")
+    readonly property bool hasFiles: root.hasChannel("org.vexyon.guest.0")
     readonly property bool hasWebdav: root.hasChannel("org.spice-space.webdav.0")
     readonly property bool fileTransferOn: !!root.detail.graphics && root.detail.graphics.filetransfer !== false
     //  ¿Ya lleva la VM seleccionada el disco de herramientas en un lector?
@@ -122,11 +123,14 @@ Singleton {
             if (root.detail.disks[i].device === "cdrom" && root.detail.disks[i].path === root.guestToolsIso) return true;
         return false;
     }
-    //  Las «Guest Additions»: el ISO de virtio-win (drivers virtio, driver de
-    //  pantalla QXL, agente SPICE y qemu-guest-agent para Windows, todo en
-    //  virtio-win-guest-tools.exe). Lo deja el módulo de NixOS / el instalador
-    //  de Arch; "" = no está (Ajustes → Virtualización dice cómo recuperarlo).
+    //  El disco «Vexyon Guest Tools»: vexyon-guest para Windows y para Linux
+    //  (rust/guest) con lo oficial que instala (drivers virtio, agente SPICE,
+    //  qemu-guest-agent, WinFsp). Lo deja el módulo de NixOS / el instalador de
+    //  Arch; "" = no está (Ajustes → Virtualización dice cómo recuperarlo).
     property string guestToolsIso: ""
+    //  El ISO de virtio-win entero: de él salen los drivers que necesita
+    //  Windows ANTES de instalarse (disco y red).
+    property string virtioIso: ""
     readonly property bool clipboardOn: root.detail.graphics
                                         && root.detail.graphics.clipboard === "yes"
 
@@ -208,6 +212,21 @@ Singleton {
         var base = (d && d !== "") ? d : Quickshell.env("HOME") + "/.config/vexyon/bin";
         return base + "/vexyon-vm-ova";
     }
+
+    // ---- instalación desatendida --------------------------------------------
+    //  Las respuestas las escribe vexyon-vm-install en una carpeta por VM, que
+    //  se borra al acabar la instalación (el disco lleva la contraseña) y al
+    //  borrar la VM. En qué punto está lo dice la propia definición, en los
+    //  metadatos (`vexyon-vm-xml install`):
+    //    windows / linux                  por instalar: el próximo Iniciar instala
+    //    windows-started / linux-started  ya arrancó: no se repite NUNCA sola,
+    //                                     porque el instalador vacía el disco
+    readonly property string installDir: Quickshell.env("HOME") + "/.local/share/vexyon/vm-install"
+    readonly property string backupDir: Quickshell.env("HOME") + "/.local/share/vexyon/vm-backup"
+    readonly property string linkBin: root.ovaBin.replace(/vexyon-vm-ova$/, "vexyon-vm-link")
+    readonly property string installBin: root.ovaBin.replace(/vexyon-vm-ova$/, "vexyon-vm-install")
+    // Lo que instala la ISO elegida en el asistente (vexyon-vm-install inspect)
+    property var isoInfo: ({ path: "", auto: false, os: "", family: "", name: "", editions: [], edition: 0, desktops: false })
 
     property bool busy: false          // hay una acción en vuelo
     property string lastError: ""      // stderr de la última acción fallida
@@ -465,6 +484,14 @@ Singleton {
             var why = t.split("\n").filter(function(l) { return l.indexOf("@@") !== 0 && l.trim() !== ""; }).join("\n");
             return I18n.t("The VM could not be deleted: libvirt still has it, so its name stays taken.") + (why !== "" ? "\n\n" + why : "");
         }
+        if (t.indexOf("@@BADUSER") !== -1)
+            return I18n.t("User name: lowercase letters, digits, dash and underscore, starting with a letter, 20 at most, and not a name the system uses (root, administrator…).");
+        if (t.indexOf("@@BADPASS") !== -1)
+            return I18n.t("Write a password for the new user.");
+        if (t.indexOf("@@NOAUTO") !== -1)
+            return I18n.t("This disc cannot be installed by itself. Turn the automatic installation off.");
+        if (t.indexOf("@@INSTALLING") !== -1)
+            return I18n.t("The system of this VM is still being installed. Wait until it finishes.");
         if (t.indexOf("@@HASSNAP") !== -1)
             return I18n.t("This VM has snapshots. They live inside its disk file, so this cannot be done without losing them. Delete its snapshots first, or make a full clone.");
         if (t.indexOf("@@NOTOFF") !== -1)
@@ -501,7 +528,9 @@ Singleton {
     //  deshabilita mientras `busy`), y al terminar SIEMPRE se relee el estado.
     //  Ese re-refresco es el que hace que la pastilla de barra aparezca o
     //  desaparezca sin que exista ningún temporizador vigilando.
-    function run(action, script) {
+    //  `env`: variables para la orden. Lo que no puede salir en la lista de
+    //  procesos (una contraseña) va por aquí, no en `script`.
+    function run(action, script, env) {
         if (!root.enabled) return;
         root.lastError = "";
         root.lastNote = "";
@@ -509,6 +538,7 @@ Singleton {
         root._clearProgress();
         root.lastAction = action;
         root.busy = true;
+        actor.environment = env || ({});
         actor.command = ["bash", "-c", root.sh + script];
         actor.running = true;
     }
@@ -574,13 +604,162 @@ Singleton {
                 "[ -n \"$d\" ] && break; " +
                 "sleep 0.5; done"
             : "";
-        var go = root._started3d
+        //  Primera vez de una instalación desatendida: ver _installStart.
+        var go = root._installStart(name) + "elif :; then " + (root._started3d
             ? "$V dominfo " + q(name) + " 2>/dev/null | grep -q '^Managed save: *yes' && { echo @@SAVED >&2; exit 1; }; " +
               "$V dumpxml --inactive " + q(name) + " | " + q(root.xmlBin) + " gpu3d " + q(root.dgpu.render) +
               " | $V create /dev/stdin >/dev/null"
-            : "$V start " + q(name) + " >/dev/null";
+            : "$V start " + q(name) + " >/dev/null") + "; fi";
         root.run("start", root._pciGuard(name) + root._netsUp(name) + go + wait);
     }
+
+    //  Las dos ramas de Iniciar que instalan (`if … elif …`, sin cerrar).
+    //   Linux: UNA vez, el kernel del instalador directamente con sus
+    //  respuestas (`virsh create`, como el inicio con 3D: la definición
+    //  guardada no cambia). Cuando acaba, se apaga.
+    //   Windows: arranque normal; su disco pide «pulse una tecla» y se le
+    //  pulsa, hasta que se ve que está leyendo el disco de instalación.
+    //  Las dos marcan la VM ANTES de arrancar: ver installDir.
+    function _installStart(name) {
+        var dir = root.installDir + "/" + name;
+        var mark = function(m) {
+            return root.editXml(name, "install " + m) + " || exit 1; ";
+        };
+        return "D=" + q(dir) + "; I=$($V dumpxml --inactive " + q(name) + " 2>/dev/null | " + q(root.xmlBin) + " info | sed -n 's/^@@INSTALL\t//p'); " +
+            "if [ \"$I\" = linux ] && [ -r \"$D/kernel\" ]; then " + mark("linux-started") +
+              "$V dumpxml --inactive " + q(name) + " | " + q(root.xmlBin) + " install-boot \"$D/kernel\" \"$D/initrd\" \"$D/cmdline\" | $V create /dev/stdin >/dev/null; " +
+            "elif [ \"$I\" = windows ] && [ -r \"$D/seed.iso\" ]; then " + mark("windows-started") +
+              "$V start " + q(name) + " >/dev/null && { ( cd /; " +
+              "T=$($V domblklist " + q(name) + " --details | awk '$2==\"cdrom\" && $4!=\"-\" {print $3}'); " +
+              "for i in $(seq 80); do n=0; for t in $T; do " +
+                "b=$($V domblkstat " + q(name) + " $t 2>/dev/null | awk '$2==\"rd_bytes\" {print $3}'); [ \"${b:-0}\" -gt $n ] && n=$b; done; " +
+              "[ $n -gt 30000000 ] && break; $V send-key " + q(name) + " KEY_ENTER; sleep 0.5; done ) >/dev/null 2>&1 & }; ";
+    }
+
+    //  El final de una instalación llega por el flujo de eventos (`lifecycle`),
+    //  sin mirar nada cada tanto:
+    //   * Linux se apaga (Stopped Shutdown): se quitan los discos y se arranca
+    //     ya el sistema instalado. Si la apagaron a la fuerza, no terminó:
+    //     vuelve a quedar por instalar.
+    //   * Windows: vexyon-guest expulsa el disco de las respuestas cuando ha
+    //     acabado (tray-change opened).
+    //  Sale con 0 solo si había algo que terminar.
+    property var _finishQueue: []
+    function _installEvent(line) {
+        var m = line.match(/event '([a-z-]+)' for domain '([^']+)'(.*)$/);
+        if (!m) return;
+        if (m[1] === "lifecycle" && m[3].indexOf("Started") !== -1) {
+            toolsTimer.createObject(root, { vm: m[2] });
+            return;
+        }
+        //  Un agente conectado: las herramientas están.
+        if (m[1] === "agent-lifecycle" && m[3].indexOf("'connected'") !== -1 && root.toolsMissing[m[2]]) {
+            var t = Object.assign({}, root.toolsMissing);
+            delete t[m[2]];
+            root.toolsMissing = t;
+            return;
+        }
+        if (m[1] === "lifecycle" && m[3].indexOf("Stopped") !== -1)
+            root._finishQueue.push({ name: m[2], how: m[3].indexOf("Shutdown") !== -1 ? "off" : "killed", alias: "" });
+        else if (m[1] === "tray-change" && m[3].indexOf("opened") !== -1)
+            root._finishQueue.push({ name: m[2], how: "tray", alias: (m[3].match(/disk ([^ :]+)/) || ["", ""])[1] });
+        else return;
+        root._finishNext();
+    }
+    function _finishNext() {
+        if (finisher.running || root._finishQueue.length === 0) return;
+        var e = root._finishQueue.shift(), n = q(e.name);
+        finisher.vm = e.name; finisher.how = e.how;
+        var edit = function(orders) {
+            return "$V dumpxml --inactive " + n + orders.map(function(o) { return " | " + q(root.xmlBin) + " " + o; }).join("") + " | $V define /dev/stdin >/dev/null";
+        };
+        var tools = q(root.guestToolsIso === "" ? "-" : root.guestToolsIso);
+        finisher.command = ["bash", "-c", root.sh +
+            "D=" + q(root.installDir + "/" + e.name) + "; X=$($V dumpxml --inactive " + n + " 2>/dev/null) || exit 3; " +
+            "I=$(printf '%s' \"$X\" | " + q(root.xmlBin) + " info | sed -n 's/^@@INSTALL\t//p'); " +
+            (e.how === "killed"
+              ? "[ \"$I\" = linux-started ] || exit 3; " + edit(["install linux"]) + "; exit 3"
+              : e.how === "off"
+              ? "[ \"$I\" = linux-started ] || exit 3; " + edit(["cd-del \"$D/seed.iso\" " + tools, "boot hd", "install none"]) + " || exit 1; "
+              : "[ \"$I\" = windows-started ] && [ \"$($V dumpxml " + n + " | " + q(root.xmlBin) + " alias-path " + q(e.alias) + ")\" = \"$D/seed.iso\" ] || exit 3; " +
+                "for f in \"$D/seed.iso\" " + tools + "; do $V change-media " + n + " \"$f\" --eject --force --live; done >/dev/null 2>&1; " +
+                edit(["cd-del \"$D/seed.iso\" " + tools, "boot hd", "install none"]) + " || exit 1; ") +
+            // el disco de instalación ya no hace falta: fuera de su unidad
+            "$V domblklist --inactive " + n + " --details | awk '$2==\"cdrom\" && $4!=\"-\" {print $3}' | while read -r t; do " +
+              "$V change-media " + n + " \"$t\" --eject --force --config; [ " + (e.how === "tray" ? 1 : 0) + " = 1 ] && $V change-media " + n + " \"$t\" --eject --force --live; done >/dev/null 2>&1; " +
+            "rm -rf \"$D\"; exit 0"];
+        finisher.running = true;
+    }
+    Process {
+        id: finisher
+        property string vm: ""
+        property string how: ""
+        onExited: function(code) {
+            if (code === 0) {
+                root.installDone(finisher.vm);
+                if (finisher.how === "off") root._startWhenFree(finisher.vm);
+                root.refresh();
+                if (root.detailOf === finisher.vm) root.loadDetail(finisher.vm);
+            }
+            root._finishNext();
+        }
+    }
+    // El sistema de esa VM ha terminado de instalarse solo.
+    signal installDone(string name)
+    // Con otra acción en vuelo se espera a que termine (actionDone).
+    property string _startNext: ""
+    function _startWhenFree(name) {
+        if (root.busy) root._startNext = name;
+        else root.start(name);
+    }
+    onActionDone: {
+        if (root._startNext === "") return;
+        var n = root._startNext;
+        root._startNext = "";
+        Qt.callLater(function() { root._startWhenFree(n); });
+    }
+
+    // ---- la ISO del asistente --------------------------------------------------
+    function inspectIso(rawPath) {
+        var path = root.expandPath(rawPath);
+        if (!root.enabled || path === root.isoInfo.path) return;
+        root.isoInfo = { path: path, auto: false, os: "", family: "", name: "", editions: [], edition: 0, desktops: false };
+        if (!/\.(iso|img)$/i.test(path)) return;
+        inspector.running = false;
+        inspector.path = path;
+        inspector.command = [root.installBin, "inspect", path];
+        inspector.running = true;
+    }
+    Process {
+        id: inspector
+        property string path: ""
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (inspector.path !== root.isoInfo.path || this.text.trim() === "") return;
+                try {
+                    var r = JSON.parse(this.text);
+                    root.isoInfo = { path: inspector.path, auto: r.auto === true, os: r.os || "", family: r.family || "", name: r.name || "",
+                                     editions: r.editions || [], edition: r.edition || 0, desktops: r.desktops === true };
+                } catch (e) { console.warn("[Vm] iso inspect:", e); }
+            }
+        }
+    }
+
+    // ---- «Optimizar» --------------------------------------------------------------
+    //  Lo mismo que lleva de fábrica una VM nueva (vexyon-vm-xml tune), en una
+    //  que ya existe: apagada, y con una copia de su definición de antes. No
+    //  cambia el bus del disco ni la tarjeta de red: un Windows instalado en
+    //  SATA no arrancaría en virtio.
+    readonly property bool detailWindows: /win/i.test(root.detail.os || "")
+    function optimize(name) {
+        var file = root.backupDir + "/" + name + "-";
+        root._backupMsg = "";
+        root.run("optimize", root._offGuard(name) +
+            "mkdir -p " + q(root.backupDir) + " && F=" + q(file) + "$(date +%Y%m%d-%H%M%S).xml && " +
+            "$V dumpxml --inactive --security-info " + q(name) + " > \"$F\" && chmod 600 \"$F\" || exit 1; " +
+            root.editXml(name, "tune " + (root.detailWindows ? "windows" : "linux")) + " && printf '@@BACKUP\t%s\n' \"$F\"");
+    }
+    property string _backupMsg: ""
 
     //  Antes de arrancar una VM con una GPU en passthrough: si algún programa
     //  de esta sesión tiene abierta esa GPU (su card/render node; con una sola
@@ -619,7 +798,12 @@ Singleton {
     function shutdown(name)   { root.run("shutdown", "$V shutdown " + q(name)); }
     function destroy_(name)   { root.run("destroy",  "$V destroy "  + q(name)); }
     function suspend(name)    { root.run("suspend",  "$V suspend "  + q(name)); }
-    function resume(name)     { root.run("resume",   "$V resume "   + q(name)); }
+    //  Pausada desde aquí, o dormida por su propio sistema (Windows suspende a
+    //  los pocos minutos): libvirt las despierta con órdenes distintas.
+    function resume(name) {
+        root.run("resume", "if [ \"$($V domstate " + q(name) + ")\" = pmsuspended ]; then $V dompmwakeup " + q(name) +
+                 " >/dev/null; else $V resume " + q(name) + "; fi");
+    }
     function reset_(name)     { root.run("reset",    "$V reset "    + q(name)); }
 
     // Borrar = apagar a lo bruto si sigue viva, borrar sus discos si se pide y
@@ -648,6 +832,7 @@ Singleton {
                 "else $V vol-delete \"$p\" >/dev/null 2>&1 || " +
                   "printf '@@WARN %s\\t%s\\n' 'Could not delete the disk:' \"$p\" >&2; fi; done; "
               : "") +
+            "case " + q(name) + " in */*|.*|'') ;; *) rm -rf " + q(root.installDir + "/" + name) + ";; esac; " +
             "U=" + q(name) + "; " +
             "$V undefine \"$U\" --managed-save --snapshots-metadata --checkpoints-metadata --nvram --tpm >/dev/null 2>&1 || " +
             "$V undefine \"$U\" --managed-save --snapshots-metadata --checkpoints-metadata --nvram >/dev/null 2>&1 || " +
@@ -660,8 +845,10 @@ Singleton {
     //  --config: persiste en la definición. --live: aplica a la VM encendida.
     //  Con la VM apagada `--live` falla, así que se manda solo cuando procede.
     function setVcpus(name, n, live) {
-        root.run("setvcpus", "$V setvcpus " + q(name) + " " + Math.max(1, n) + " --config"
-                 + (live ? " && $V setvcpus " + q(name) + " " + Math.max(1, n) + " --live" : ""));
+        //  La definición, por XML: `setvcpus --config` no pasa del máximo con
+        //  el que se creó, y con topología hay que cambiarla a la vez.
+        root.run("setvcpus", root.editXml(name, "vcpus " + Math.max(1, n))
+                 + (live ? " && { $V setvcpus " + q(name) + " " + Math.max(1, n) + " --live >/dev/null 2>&1 || printf '@@LIVEFAIL' >&2; }" : ""));
     }
     // mib -> KiB. setmaxmem solo con la VM apagada; setmem en caliente no puede
     // pasar del máximo, que es justo lo que permite el globo (memballoon).
@@ -1496,28 +1683,103 @@ Singleton {
     function setClipboard(name, on) { root.run("clipboard", root.editXml(name, "clipboard " + (on ? "on" : "off"))); }
     function setGuestAgent(name, on) { root.run("guest-agent", root.editXml(name, "guest-agent " + (on ? "on" : "off"))); }
     function setWebdav(name, on) { root.run("webdav", root.editXml(name, "webdav " + (on ? "on" : "off"))); }
+    function setFiles(name, on) { root.run("files", root.editXml(name, "files " + (on ? "on" : "off"))); }
     function setFileTransfer(name, on) { root.run("filetransfer", root.editXml(name, "filetransfer " + (on ? "on" : "off"))); }
     //  Meter el disco de las herramientas: en una unidad óptica vacía si la
-    //  hay; si no, en una unidad nueva. Nada que descargar a mano.
+    //  hay; si no, en una nueva (que con la VM encendida no aparece hasta
+    //  reiniciarla: el SATA no se enchufa en caliente). Qué unidad está vacía
+    //  se pregunta a libvirt en el momento, no a la caché.
+    function _toolsInsert(name, live) {
+        var n = q(name), iso = q(root.guestToolsIso);
+        return "E() { $V domblklist " + n + " --details $1 2>/dev/null | awk '$2==\"cdrom\" && $4==\"-\" {print $3; exit}'; }; " +
+            "R=0; [ \"$($V domstate " + n + " 2>/dev/null)\" = running ] && R=1; " +
+            "if [ $R = 1 ]; then T=$(E); [ -n \"$T\" ] && { $V change-media " + n + " \"$T\" " + iso + " --insert --live >/dev/null && echo @@INSERTED; exit; }; fi; " +
+            (live ? "exit 0" :
+            "T=$(E --inactive); if [ -n \"$T\" ]; then $V change-media " + n + " \"$T\" " + iso + " --insert --config >/dev/null; " +
+            "else " + root.editXml(name, "cd-add " + iso) + "; fi || exit 1; " +
+            "[ $R = 0 ] || printf '@@WARN %s\n' " + q("This VM had no empty CD drive: the disc will be there after you restart it.") + " >&2");
+    }
     function insertGuestTools(name) {
         if (root.guestToolsIso === "") return;
-        for (var i = 0; i < root.detail.disks.length; i++) {
-            var d = root.detail.disks[i];
-            if (d.device === "cdrom" && (d.path === "" || d.path === root.guestToolsIso)) {
-                if (d.path === "") root.insertCd(name, d.target, root.guestToolsIso);
-                return;
-            }
-        }
-        root.addCdrom(name, root.guestToolsIso);
+        root.run("cd-insert", root._toolsInsert(name, false));
     }
+
+    //  ¿Faltan las herramientas dentro? Dos minutos después de encender una VM
+    //  (una sola vez, no es un sondeo: `Started` llega por el flujo de
+    //  eventos) se mira si algún agente se ha conectado. Si ninguno, el disco
+    //  se pone solo en una unidad vacía y se avisa. Un Linux no ejecuta nunca un CD por
+    //  su cuenta: el aviso trae la orden. «No volver a avisar» lo deja anotado
+    //  en la VM (metadatos, tools='off').
+    property var toolsMissing: ({})     // { nombre: true }
+    Component {
+        id: toolsTimer
+        Timer {
+            property string vm: ""
+            interval: 120000
+            running: true
+            onTriggered: { root._toolsCheck(vm); destroy(); }
+        }
+    }
+    property var _toolsQueue: []
+    function _toolsCheck(name) {
+        root._toolsQueue.push(name);
+        root._toolsNext();
+    }
+    function _toolsNext() {
+        if (toolsProbe.running || root._toolsQueue.length === 0 || root.guestToolsIso === "") return;
+        var name = root._toolsQueue.shift();
+        toolsProbe.vm = name;
+        toolsProbe.command = ["bash", "-c", root.sh +
+            "[ \"$($V domstate " + q(name) + " 2>/dev/null)\" = running ] || exit 0; " +
+            "I=$($V dumpxml " + q(name) + " | " + q(root.xmlBin) + " info); " +
+            "printf '%s' \"$I\" | grep -qE '^@@(INSTALL\t.+|TOOLS\toff)' && exit 0; " +
+            "printf '%s' \"$I\" | grep -qE '^@@CHAN\t(org.qemu.guest_agent.0|com.redhat.spice.0|org.vexyon.guest.0)\t[a-z]*\tconnected' && exit 0; " +
+            "printf '%s' \"$I\" | grep -qE '^@@CHAN\torg.qemu.guest_agent.0' || exit 0; " +
+            root._toolsInsert(name, true)];
+        toolsProbe.running = true;
+    }
+    Process {
+        id: toolsProbe
+        property string vm: ""
+        property bool put: false
+        onStarted: put = false
+        stdout: SplitParser { onRead: function(line) { if (line === "@@INSERTED") toolsProbe.put = true; } }
+        onExited: {
+            if (toolsProbe.put) {
+                var m = Object.assign({}, root.toolsMissing);
+                m[toolsProbe.vm] = true;
+                root.toolsMissing = m;
+                Quickshell.execDetached(["notify-send", "-a", "Vexyon", "-i", "computer", toolsProbe.vm,
+                    I18n.t("The guest tools are not installed in this VM. Their disc is now in its CD drive: in Windows, open it and run vexyon-guest; in Linux, the VM manager shows the command.")]);
+                if (root.detailOf === toolsProbe.vm) root.loadDetail(toolsProbe.vm);
+            }
+            root._toolsNext();
+        }
+    }
+    readonly property string toolsLinuxCommand: "sudo mount /dev/disk/by-label/VEXYON_TOOLS /mnt && sudo sh /mnt/install.sh"
+    function forgetTools(name) {
+        var m = Object.assign({}, root.toolsMissing);
+        delete m[name];
+        root.toolsMissing = m;
+        root.run("tools-off", root.editXml(name, "tools off"));
+    }
+
     //  Dónde está el ISO: NixOS (módulo), Arch (install.sh), y la ruta del
     //  paquete virtio-win de otras distribuciones / AUR.
     Process {
         id: gtProbe
-        command: ["bash", "-c", "for f in /run/current-system/sw/share/vexyon/virtio-win.iso " +
-                  "/usr/local/share/vexyon/virtio-win.iso /usr/share/virtio-win/virtio-win.iso; do " +
-                  "[ -r \"$f\" ] && { echo \"$f\"; break; }; done"]
-        stdout: StdioCollector { onStreamFinished: root.guestToolsIso = this.text.trim() }
+        //  VEXYON_VM_DISCS: otra carpeta donde buscar primero (pruebas).
+        command: ["bash", "-c", "p() { for f in \"$@\"; do [ -r \"$f\" ] && { printf '%s' \"$f\"; break; }; done; echo; }; " +
+                  "D=${VEXYON_VM_DISCS:-/nonexistent}; N=/run/current-system/sw/share/vexyon-vm; A=/usr/local/share/vexyon; " +
+                  "p $D/vexyon-tools.iso $N/vexyon-tools.iso $A/vexyon-tools.iso; " +
+                  "p $D/virtio-win.iso $N/virtio-win.iso $A/virtio-win.iso /usr/share/virtio-win/virtio-win.iso"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var l = this.text.split("\n");
+                root.guestToolsIso = l[0] || l[1] || "";   // sin el nuestro, el de virtio-win también instala lo suyo
+                root.virtioIso = l[1] || "";
+            }
+        }
     }
     function probeGuestTools() { if (!gtProbe.running) gtProbe.running = true; }
     function setDescription(name, text) { root.run("desc", root.editXml(name, "desc " + q(text))); }
@@ -1532,6 +1794,7 @@ Singleton {
     // es undefine + define con el nombre nuevo. El disco NO se toca.
     function renameVm(oldName, newName) {
         root.run("rename",
+            "[ -d " + q(root.installDir + "/" + oldName) + " ] && { echo @@INSTALLING >&2; exit 1; }; " +
             "$V dumpxml --inactive " + q(oldName) + " | " + q(root.xmlBin) + " rename " + q(newName) +
             " | $V define /dev/stdin >/dev/null || exit 1; " +
             "$V undefine " + q(oldName) + " --nvram");
@@ -2134,6 +2397,27 @@ Singleton {
         o.iso = root.expandPath(o.iso);
         // La ruta del disco la decide el shell (vol-path) y entra en el XML
         // por este marcador: ver abajo.
+        //  Instalación desatendida (o.auto: usuario, contraseña, edición…), y en
+        //  Windows también la que no lo es: el mismo disco lleva los drivers
+        //  virtio donde su instalador los busca solo. Con ellos, disco y red
+        //  virtio desde el primer momento.
+        var win = (o.osType || "linux") !== "linux";
+        var seed = o.iso !== "" && (!!o.auto || (win && root.virtioIso !== ""));
+        o.virtioWin = win && seed && root.virtioIso !== "" && o.machine !== "pc";
+        var dir = root.installDir + "/" + o.name;
+        var answers = "";
+        if (seed) {
+            var a = Object.assign({}, o.auto || { manual: true });
+            a.name = o.name;
+            a.uefi = o.firmware === "uefi" || o.osType === "win11";
+            a.virtio = win ? root.virtioIso : "";
+            a.tools = root.guestToolsIso !== "" && root.guestToolsIso !== root.virtioIso;
+            answers = JSON.stringify(a);
+        }
+        //  Los mismos retoques que «Optimizar», y los discos de la instalación.
+        var pipe = " | " + q(root.xmlBin) + " tune " + (win ? "windows" : "linux") +
+            (seed ? " | " + q(root.xmlBin) + " cd-add " + q(dir + "/seed.iso") + (o.auto && !win && root.guestToolsIso !== "" ? " " + q(root.guestToolsIso) : "") : "") +
+            (o.auto ? " | " + q(root.xmlBin) + " install " + (win ? "windows" : "linux") : "");
         var xml = root.domainXml(o, "@@VEXYONDISK@@");
         // El XML viaja por stdin de `cat` a un temporal del propio bash: así no
         // hay que escribir un fichero desde QML ni escapar el XML en la línea.
@@ -2151,6 +2435,8 @@ Singleton {
             // con ese nombre (lo dejó otra herramienta, o un borrado antiguo
             // que no pudo con él). Ese volumen no se toca: puede tener datos.
             (o.iso === "" ? "" : root.pathGuard(o.iso)) +
+            (seed ? "rm -rf " + q(dir) + "; printf '%s' \"$VEXYON_ANSWERS\" | " + q(root.installBin) + " make " + q(dir) + " " + q(o.iso) +
+                    " >/dev/null || { rm -rf " + q(dir) + "; exit 1; }; unset VEXYON_ANSWERS; " : "") +
             "VOL=" + q(o.name + ".qcow2") + "; n=2; " +
             "while $V vol-info --pool default \"$VOL\" >/dev/null 2>&1; do VOL=" + q(o.name) + "\"-$n.qcow2\"; n=$((n+1)); done; " +
             "$V vol-create-as default \"$VOL\" " + Math.max(1, o.diskGb) + "G --format qcow2 || exit 1; " +
@@ -2162,8 +2448,9 @@ Singleton {
             // recién creado se borra: lo acaba de crear ESTA llamada (si ya
             // existía, vol-create-as falló arriba y nunca se llega aquí), y sin
             // borrarlo el reintento con el mismo nombre choca con "ya existe".
-            "$V define \"$t\"; rc=$?; rm -f \"$t\"; " +
-            "[ $rc -eq 0 ] || $V vol-delete --pool default \"$VOL\" >/dev/null 2>&1; exit $rc");
+            "set -o pipefail; cat \"$t\"" + pipe + " | $V define /dev/stdin; rc=$?; rm -f \"$t\"; " +
+            "[ $rc -eq 0 ] || { $V vol-delete --pool default \"$VOL\"; rm -rf " + q(dir) + "; } >/dev/null 2>&1; exit $rc",
+            { VEXYON_ANSWERS: answers });
     }
 
     // ---- qué invitado se va a instalar --------------------------------------
@@ -2293,7 +2580,7 @@ Singleton {
         //  declare el .ovf; aquí solo se traduce a XML de libvirt.
         //  El .ova manda si trae bus declarado; si no, lo decide el invitado
         //  (Windows -> sata, porque no tiene driver de virtio en caja).
-        var bus = o.bus || root.osDiskBus(osType);
+        var bus = o.bus || (o.virtioWin ? "virtio" : root.osDiskBus(osType));
         var dev = (bus === "virtio") ? "vda" : (bus === "ide" ? "hda" : "sda");
         lines.push("    <disk type='file' device='disk'>");
         lines.push("      <driver name='qemu' type='qcow2'/>");
@@ -2324,7 +2611,7 @@ Singleton {
             lines.push("    </disk>");
         }
         //  virtio-net SOLO para invitados con driver en caja. Ver osNicModel().
-        var nicModel = o.nicModel || root.osNicModel(osType);
+        var nicModel = o.nicModel || (o.virtioWin ? "virtio" : root.osNicModel(osType));
         if (o.netMode === "private") {
             //  NAT privada (passt): ni Docker ni el cortafuegos la tocan.
             lines.push("    <interface type='user'>");
@@ -2427,7 +2714,9 @@ Singleton {
             root.lastError = I18n.t("virt-viewer is missing, so the VM's display cannot be opened. Use the text console for now; Settings → Virtualization says how to put it back.");
             return;
         }
-        var cmd = ["virt-viewer", "-c", root.uri, "-a", "--auto-resize=always",
+        //  vexyon-vm-link abre el visor y, mientras su ventana está abierta,
+        //  lleva los archivos copiados y soltados entre este equipo y la VM.
+        var cmd = [root.linkBin, name, "virt-viewer", "-c", root.uri, "-a", "--auto-resize=always",
                    "--hotkeys=" + root.viewerHotkeys];
         if (root.viewerFullscreen) cmd.push("-f");
         cmd.push(name);
@@ -2562,6 +2851,7 @@ Singleton {
             onRead: function(line) {
                 // "…: event 'lifecycle' for domain 'x': Stopped Shutdown"
                 if (line.indexOf("event '") === -1) return;
+                root._installEvent(line);
                 root.refresh();
                 if (root.detailOf !== "") root.loadDetail(root.detailOf);
             }
@@ -2628,7 +2918,7 @@ Singleton {
             var f = l.split("\t");
             if (sec === "@@VMS" && f.length >= 7) {
                 vms.push({
-                    name: f[0], state: f[1],
+                    name: f[0], state: f[1] === "pmsuspended" ? "paused" : f[1],
                     maxMemKib: parseInt(f[2], 10) || 0,
                     curMemKib: parseInt(f[3], 10) || 0,
                     vcpus: parseInt(f[4], 10) || 0,
@@ -2663,7 +2953,12 @@ Singleton {
         id: actor
         // Progreso: se lee LÍNEA A LÍNEA según sale, no al final. Las órdenes
         // que no informan de nada no escriben ninguna @@ y esto no hace nada.
-        stdout: SplitParser { onRead: function(line) { root._progLine(line); } }
+        stdout: SplitParser {
+            onRead: function(line) {
+                if (line.indexOf("@@BACKUP\t") === 0) root._backupMsg = line.slice(9);
+                else root._progLine(line);
+            }
+        }
         stderr: StdioCollector {
             onStreamFinished: {
                 var t = this.text.trim();
@@ -2702,6 +2997,8 @@ Singleton {
                 root.lastSuccess = I18n.t("Exported to") + " " + root._ovaOut;
             else if (code === 0 && root.lastAction === "ova-define")
                 root.lastSuccess = I18n.t("Imported as") + " " + root._ovaName;
+            else if (code === 0 && root.lastAction === "optimize")
+                root.lastSuccess = I18n.t("Optimized. The previous definition is saved in") + " " + root._backupMsg;
             else if (code !== 0 && (root.lastAction === "ova-export" || root.lastAction === "ova-define")
                      && root.lastError === "")
                 root.lastError = I18n.t("The operation failed and nothing was written.");
@@ -2760,7 +3057,7 @@ Singleton {
     function parseDetail(text) {
         var d = { disks: [], nics: [], ctrls: [], video: null, cpu: null, boot: [],
                   chans: [], fs: [], usbdevs: [], graphics: null, redir: 0,
-                  desc: "", title: "", firmware: "bios", sound: "", tpm: null, os: "",
+                  desc: "", title: "", firmware: "bios", sound: "", tpm: null, os: "", install: "", tuned: false,
                   pcidevs: [], gl3d: { mode: "virgl", hostmem: "0", blob: "off" } };
         var sizes = {};
         var lines = text.split("\n");
@@ -2808,6 +3105,8 @@ Singleton {
             case "@@REDIR": d.redir = parseInt(f[1], 10) || 0; break;
             case "@@DESC":  d.desc = f[1] || ""; break;
             case "@@OS":    d.os = f[1] || ""; break;
+            case "@@INSTALL": d.install = f[1] || ""; break;
+            case "@@TUNED": d.tuned = f[1] === "1"; break;
             case "@@TITLE": d.title = f[1] || ""; break;
             }
         }
@@ -2967,10 +3266,11 @@ Singleton {
 
     Process {
         id: gpuProbe
-        // con bash delante: una subida por la web de GitHub pierde el +x. La
-        // pregunta a libvirt solo si hay GPU que ofrecer (on/main).
+        // Es un binario de Rust: con `bash` delante (como cuando era un script)
+        // fallaba en Arch, y sin error a la vista el botón 3D no salía nunca.
+        // La pregunta a libvirt, solo si hay GPU que ofrecer (on/main).
         command: ["bash", "-c",
-            "o=$(bash \"$0\" offload); printf '%s\\n' \"$o\"; " +
+            "o=$(\"$0\" offload); printf '%s\\n' \"$o\"; " +
             "case \"$o\" in *state=on*|*state=main*) " +
             "  if c=$(virsh -c " + root.uri + " domcapabilities 2>/dev/null); then " +
             "    case \"$c\" in *'<value>egl-headless</value>'*) echo gl3d=1 ;; *) echo gl3d=0 ;; esac; " +

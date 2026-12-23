@@ -1,0 +1,15 @@
+[package]
+name = "vexyon-viewer"
+version = "3.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Drag and drop between this computer and a VM, inside virt-viewer's window (a GTK module)"
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+test = false
+
+[dependencies]
+libc = "0.2"

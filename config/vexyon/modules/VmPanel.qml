@@ -222,6 +222,15 @@ AnchoredPanel {
                                 onClicked: Vm.ejectCd(vp.current, modelData.target)
                             }
                         }
+                        VmBtn {
+                            visible: Vm.guestToolsIso !== "" && !Vm.guestToolsInserted
+                                     && Vm.detail.disks.some(function(d) { return d.device === "cdrom" && d.path === ""; })
+                            glyph: Icons.download
+                            tint: Theme.teal
+                            label: I18n.t("Insert guest tools")
+                            enabled: !Vm.busy
+                            onClicked: Vm.insertGuestTools(vp.current)
+                        }
                         Repeater {
                             model: Vm.detail.usbdevs
                             delegate: VmBtn {
@@ -233,6 +242,22 @@ AnchoredPanel {
                                 onClicked: Vm.detachUsb(vp.current, modelData.vendor, modelData.product)
                             }
                         }
+                    }
+
+                    // ---- faltan las guest tools (Vm.toolsMissing) ---------------
+                    Text {
+                        Layout.fillWidth: true
+                        visible: Vm.toolsMissing[vp.current] === true
+                        text: I18n.t("The guest tools are not installed in this VM. Their disc is now in its CD drive: in Windows, open it and run vexyon-guest; in Linux, the VM manager shows the command.")
+                        color: Theme.yellow; wrapMode: Text.Wrap
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 4
+                    }
+                    VmBtn {
+                        visible: Vm.toolsMissing[vp.current] === true
+                        glyph: Icons.close; tint: Theme.overlay2
+                        label: I18n.t("Do not tell me again")
+                        enabled: !Vm.busy
+                        onClicked: Vm.forgetTools(vp.current)
                     }
 
                     // ---- portapapeles compartido ------------------------------

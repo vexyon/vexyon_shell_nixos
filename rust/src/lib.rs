@@ -16,11 +16,14 @@ pub mod fm_xfer;
 pub mod format;
 pub mod gpu;
 pub mod greeter;
+pub mod iso;
 pub mod modules;
 pub mod pick;
 pub mod seed;
 pub mod session;
 pub mod util;
+pub mod vm_install;
+pub mod vm_link;
 pub mod vm_ova;
 pub mod vm_xml;
 pub mod wallpapers;
@@ -44,6 +47,8 @@ pub const APPLETS: &[(&str, Applet)] = &[
     ("vexyon-screenshot", session::screenshot_main),
     ("vexyon-seed", seed::main),
     ("vexyon-session", session::session_main),
+    ("vexyon-vm-install", vm_install::main),
+    ("vexyon-vm-link", vm_link::main),
     ("vexyon-vm-ova", vm_ova::main),
     ("vexyon-vm-xml", vm_xml::main),
     ("vexyon-wallpapers", wallpapers::main),

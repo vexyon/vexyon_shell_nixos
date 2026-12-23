@@ -20,6 +20,93 @@ VEXYON OUT-OF-THE-BOX POLICY Every Vexyon feature must ship together with all re
 
 PERMANENT POLICY: If Vexyon's installation changes, its GitHub README.md MUST be updated in the same development task. No exceptions.
 
+## Session (VMs, phases 0 and 1): measured; Windows that installs itself, fast, and follows the window
+
+### Why
+
+`docs/VM_ANALISI.md`: a VM manager like VMware Workstation Pro. The owner asked
+for all its phases in one local session, on the tower.
+
+### Phase 0: the tower, and how things were
+
+i9-14900K (32 threads), 31 GiB, RTX 5080 (driver 620.85.02, no IOMMU, a single
+GPU: passthrough is out), three monitors (2560x1440@240, two 1920x1080@180),
+images on ext4 (NVMe). QEMU 11.1.2, libvirt 12.8.0, virglrenderer 1.3.0, Mesa
+26.3.2 (libgbm 26.1.3 in QEMU), virt-viewer 11.0, spice-gtk 0.43, kernel 6.18.
+
+Windows 11 Enterprise (evaluation), 4 vCPU, 4 GiB. The computer was busy with
+other VMs all the time (I/O pressure 40-60 %): the numbers are for comparing.
+
+| | definition of before | Optimize on that VM | new VM (virtio) |
+|---|---|---|---|
+| unattended installation | 24 min | — | 15 min |
+| start until the agent answers | 11-14 s | 10 s | — |
+| idle, % of one host core | 28-30 % | 4-6 % | 10-13 % (just installed) |
+| display follows the window | no | with the tools | yes |
+
+SATA against virtio, two disks of the same VM, random data, served from this
+computer's memory (`diskspd`, 4 s each, two rounds; `winsat` refuses to run in a
+VM):
+
+| | SATA | virtio |
+|---|---|---|
+| read, 1 MiB, queue 8 | 4.0-4.3 GiB/s | 33-34 GiB/s |
+| read, 4 KiB, queue 32 | 35-38k IOPS | 146k IOPS |
+| write, 4 KiB, queue 32 | 9-10k IOPS | 28-81k IOPS |
+
+### What changed
+
+- **`rust/src/iso.rs`**: reads ISO 9660 (Rock Ridge) and UDF, writes small ISO
+  9660 discs. So no `xorriso` dependency, which the plan foresaw. The volume
+  carries a SHA-256 of its contents: Windows told two of our discs apart only
+  by that sector and went on showing the files of the first.
+- **`vexyon-vm-install`** (`rust/src/vm_install.rs`): `inspect` says what a disc
+  installs (Windows: editions and language, from the WIM's own XML; Linux:
+  family); `make` writes the answers; `tools` makes the guest tools disc.
+  The password arrives by stdin, never in a command line; Linux discs carry
+  only its SHA-512 hash, Windows' only knows its base64.
+- **Windows' setup** finds the virtio drivers by itself in `$WinPEDriver$` of
+  our small disc, also when it is not unattended: disk and network are virtio
+  in both cases. "Press any key to boot from CD" is answered with
+  `virsh send-key` until the disc is seen being read.
+- **The end of an installation** is an event, not a poll: vexyon-guest ejects
+  the disc with the answers (`tray-change`). `vexyon:vm install='…'` in the
+  metadata says where an installation is; it is marked as started BEFORE
+  starting, because the installer empties the disk.
+- **`vexyon-vm-xml tune windows|linux`**: the definition a VM should have; new
+  VMs and Optimize use the same. It also turns S3/S4 off (`<pm>`): Windows
+  went to sleep by itself and did not wake up again.
+- **`rust/guest`**: vexyon-guest, for Windows and (static) Linux. Built apart
+  with the official Rust and a pinned nixpkgs (`nix/guest.nix`), because neither
+  distribution has Rust's library for Windows; the two programs are committed in
+  `share/vexyon/guest`.
+- What the plan marked "web" about `vgpusrv.exe` holds, with a detail: virtio-win
+  0.1.302 can register it, but its installer leaves it out by default, and it
+  needs `viogpuap.exe` beside it. Both go on our disc and are registered by
+  vexyon-guest.
+- The virtio-win installer undoes everything if one package fails, and at the
+  first logon of Windows 11 one did: it is tried again, up to four times.
+- NixOS: `environment.pathsToLink` lacked the disc's folder; now
+  `/share/vexyon-vm` (`nix/vm-discs.nix`). Arch: virtio-win 0.1.302, WinFsp.
+
+### Verified
+
+- On the tower, VMs made by the real `Vm.qml` in a second Quickshell with its own
+  HOME: Windows 11 25H2 twice and Server 2022 (Desktop Experience) reach the
+  desktop with nobody touching anything; tools, agents and services running; the
+  discs out and the folder with the answers gone; a user with administrator
+  rights; Spanish keyboard and time zone.
+- With virt-viewer in a headless compositor, the guest took 1600x853, 1234x730,
+  1920x1033 (Server 2022), 1500x803 and 840x893 (Windows 11): the exact area.
+- The wizard and its Spanish strings, in a headless compositor.
+- Optimize on a VM with TPM and Secure Boot: it starts, and the copy is there.
+
+### NOT verified
+
+- Windows 10, Server 2019 and 2025, Server Core, and discs that are not
+  evaluation ones (they need Microsoft's setup key for the edition).
+- BIOS installations of Windows. Two monitors and fractional scale.
+
 ## Session: black screen with Brave Origin in fullscreen; HDR that stays on
 
 ### Why
