@@ -20,6 +20,59 @@ VEXYON OUT-OF-THE-BOX POLICY Every Vexyon feature must ship together with all re
 
 PERMANENT POLICY: If Vexyon's installation changes, its GitHub README.md MUST be updated in the same development task. No exceptions.
 
+## Session (VMs, phase 2): Linux that installs itself; Vexyon Guest Tools for Linux; the disc put in by itself
+
+### What changed
+
+- **Unattended Linux** (`vexyon-vm-install`): Ubuntu (autoinstall), Debian and
+  Kali (preseed), Fedora Everything and RHEL's family (kickstart), Arch (the
+  steps of its guide, run by the live system's cloud-init). The VM starts the
+  installer's kernel directly, once, with `virsh create`: the saved definition
+  never has it. It ends by turning off (`Stopped Shutdown`), and the shell then
+  takes the discs out and starts the installed system. Forced off halfway, it
+  goes back to "to be installed".
+- Debian's installer looks for packages in EVERY CD drive and stops at one
+  that has none: that family gets no extra disc. Answers and guest tools travel
+  in the initrd.
+- Kali's own profiles (`simple-cdd`) are used: the disc answers for its own
+  packages. The complete disc is installed from itself; its network repository
+  that day contradicted it.
+- **vexyon-guest for Linux**, one static program: `install` uses the package
+  manager there is (apt, dnf, pacman, zypper, apk); on NixOS it prints what to
+  add. The agent runs as the session's user; a udev rule (`uaccess`) opens the
+  port to whoever is at the screen. No root service.
+- **The size of the display** on desktops that do not follow it: X11 with
+  RandR, wlroots' compositors with wlr-output-management. It acts only when the
+  mode the virtual GPU prefers CHANGES, and only if the desktop has not done
+  it by then, so a resolution chosen by hand stays.
+- **Missing tools**: two minutes after a VM starts (one shot, on the `Started`
+  event), if no agent is connected, the disc goes into an empty CD drive and a
+  notice says so. "Do not tell me again" is kept in the VM (`tools='off'`).
+  Buttons next to Eject, in the manager and in the panel.
+
+### Verified
+
+- Reaching the login screen by themselves on the tower: Arch (Plasma; GNOME),
+  Fedora 45 Workstation, Ubuntu 26.04.1, Debian 13 (GNOME; Xfce), Kali 2026.4
+  (Xfce). BIOS and UEFI. In Spanish, with its keyboard and time zone. Debian
+  and Kali needed corrections found by installing; the final code was then run
+  from scratch on Kali (14 min), Arch (GNOME) and Debian (Xfce, UEFI; under
+  6.5 min), with nobody touching them.
+- The display took the exact size of the window on Arch (Plasma; GNOME by
+  eye), Fedora, Ubuntu, Debian (GNOME; 2-4 s late) and Kali. Kali's Xfce: with our agent stopped it stays as it was; with it, it
+  follows.
+- `install.sh`, whole, in an Arch container, twice (the second over the first):
+  ends well, makes the tools disc, no library missing. There `udevadm` was a
+  stub and systemd was not running.
+- The disc put in by itself, and the command shown to the user, on an Arch
+  without tools.
+
+### NOT verified
+
+- `install.sh` on a real Arch: services, polkit, KVM, the login screen.
+- RHEL, Rocky, Alma, openSUSE, Alpine; Hyprland or sway as the guest's desktop;
+  keyboards with a variant.
+
 ## Session (VMs, phases 0 and 1): measured; Windows that installs itself, fast, and follows the window
 
 ### Why

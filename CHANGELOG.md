@@ -10,11 +10,15 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
 
 ### Added
 
-- **Windows installs itself.** Pick a Windows 10, 11 or Server ISO in the
-  creation wizard, write a user and a password, choose the edition if the disc
-  has several, and it ends at the desktop with its drivers and the guest tools
-  in place. The disc with the password is taken out and deleted when it
-  finishes.
+- **VMs that install themselves.** Pick the ISO in the creation wizard, write a
+  user and a password, choose the edition or the desktop, and the VM ends
+  installed, with its drivers and the guest tools: Windows 10, 11 and Server,
+  Ubuntu, Debian, Kali, Fedora and its family, Arch. The disc with the password
+  is taken out and deleted when it finishes.
+- **Vexyon Guest Tools**, one disc for Windows and Linux. If a VM starts without
+  them the disc is put in by itself, with a notice.
+- **The display follows the window on every Linux** too: also on Xfce and on the
+  window managers that only listed the new size.
 - **Fast Windows VMs.** New ones get virtio disk and network from the start,
   Hyper-V enlightenments, one processor with several cores, a clock in local
   time and disk space given back when files are deleted. Existing ones: System →

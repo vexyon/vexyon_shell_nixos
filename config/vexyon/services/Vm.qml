@@ -2411,12 +2411,12 @@ Singleton {
             a.name = o.name;
             a.uefi = o.firmware === "uefi" || o.osType === "win11";
             a.virtio = win ? root.virtioIso : "";
-            a.tools = root.guestToolsIso !== "" && root.guestToolsIso !== root.virtioIso;
+            a.tools = root.guestToolsIso !== root.virtioIso ? root.guestToolsIso : "";
             answers = JSON.stringify(a);
         }
         //  Los mismos retoques que «Optimizar», y los discos de la instalación.
         var pipe = " | " + q(root.xmlBin) + " tune " + (win ? "windows" : "linux") +
-            (seed ? " | " + q(root.xmlBin) + " cd-add " + q(dir + "/seed.iso") + (o.auto && !win && root.guestToolsIso !== "" ? " " + q(root.guestToolsIso) : "") : "") +
+            (seed ? " | " + q(root.xmlBin) + " cd-add \"${CDS[@]}\"" : "") +
             (o.auto ? " | " + q(root.xmlBin) + " install " + (win ? "windows" : "linux") : "");
         var xml = root.domainXml(o, "@@VEXYONDISK@@");
         // El XML viaja por stdin de `cat` a un temporal del propio bash: así no
@@ -2436,7 +2436,10 @@ Singleton {
             // que no pudo con él). Ese volumen no se toca: puede tener datos.
             (o.iso === "" ? "" : root.pathGuard(o.iso)) +
             (seed ? "rm -rf " + q(dir) + "; printf '%s' \"$VEXYON_ANSWERS\" | " + q(root.installBin) + " make " + q(dir) + " " + q(o.iso) +
-                    " >/dev/null || { rm -rf " + q(dir) + "; exit 1; }; unset VEXYON_ANSWERS; " : "") +
+                    " >/dev/null || { rm -rf " + q(dir) + "; exit 1; }; unset VEXYON_ANSWERS; " +
+                    // qué discos quiere esta instalación lo dice el ayudante
+                    "CDS=(); for f in " + q(dir + "/seed.iso") + "; do [ -f \"$f\" ] && CDS+=(\"$f\"); done; " +
+                    (win ? "" : "[ -f " + q(dir + "/tools") + " ] && CDS+=(" + q(root.guestToolsIso) + "); ") : "") +
             "VOL=" + q(o.name + ".qcow2") + "; n=2; " +
             "while $V vol-info --pool default \"$VOL\" >/dev/null 2>&1; do VOL=" + q(o.name) + "\"-$n.qcow2\"; n=$((n+1)); done; " +
             "$V vol-create-as default \"$VOL\" " + Math.max(1, o.diskGb) + "G --format qcow2 || exit 1; " +

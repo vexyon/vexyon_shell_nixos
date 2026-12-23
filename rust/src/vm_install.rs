@@ -8,7 +8,8 @@
 //! must not show up in a process list. It writes seed.iso, the disc with the
 //! answers, and for Linux also the installer's kernel, initrd and command
 //! line, taken from the ISO: the VM starts them directly for the installation
-//! only, so no disc has to be copied or changed.
+//! only, so no disc has to be copied or changed. (A family whose answers fit
+//! in the initrd needs no seed.iso.)
 
 use crate::iso::{self, Data, Iso, Node};
 use crate::util::*;
@@ -143,7 +144,12 @@ fn linux(iso: &Iso) -> Option<Linux> {
     if info.starts_with("Debian") || info.starts_with("Kali") {
         let (kernel, initrd) = pair("install.amd/vmlinuz", "install.amd/initrd.gz")?;
         let family = if info.starts_with("Kali") { "kali" } else { "debian" };
-        return Some(Linux { family, name, kernel, initrd, args: String::new() });
+        // Kali's discs answer for their own packages, with profiles that their
+        // menu names; the answers file in it is replaced by ours, which
+        // starts with theirs.
+        let menu = menu_args(&iso.text("boot/grub/grub.cfg").unwrap_or_default(), &["linux"]);
+        let args = menu.split(' ').filter(|w| w.starts_with("simple-cdd/")).collect::<Vec<_>>().join(" ");
+        return Some(Linux { family, name, kernel, initrd, args });
     }
     // Anaconda's installer discs. The live ones (Workstation) have no
     // install.img: they do not read answers.
@@ -212,6 +218,7 @@ struct Opts {
     tz: String,
     virtio: String,
     tools: bool,
+    tools_iso: String,
 }
 
 fn system_layout() -> (String, String) {
@@ -275,7 +282,8 @@ fn opts(v: &Value, name: &str) -> Res<Opts> {
         variant,
         tz,
         virtio: s("virtio"),
-        tools: v["tools"].as_bool().unwrap_or(false),
+        tools: !s("tools").is_empty(),
+        tools_iso: s("tools"),
     })
 }
 
@@ -523,17 +531,17 @@ fn add_drivers(files: &mut BTreeMap<String, Data>, virtio: &str, dir: &str) -> R
 /// the system just installed. Never fails: a VM without tools is still a VM.
 fn tools_line() -> String {
     format!(
-        "mkdir -p /run/vexyon-tools; mount -o ro /dev/disk/by-label/{TOOLS_LABEL} /run/vexyon-tools && sh /run/vexyon-tools/install.sh --unattended; umount /run/vexyon-tools; true"
+        "mkdir -p /mnt/vexyon-tools; mount -o ro /dev/disk/by-label/{TOOLS_LABEL} /mnt/vexyon-tools && sh /mnt/vexyon-tools/install.sh --unattended; umount /mnt/vexyon-tools; true"
     )
 }
 
 fn ubuntu(o: &Opts) -> Res<String> {
     let late = if o.tools {
         json!([
-            "mkdir -p /target/run/vexyon-tools",
-            format!("mount -o ro /dev/disk/by-label/{TOOLS_LABEL} /target/run/vexyon-tools || true"),
-            "curtin in-target --target=/target -- sh /run/vexyon-tools/install.sh --unattended || true",
-            "umount /target/run/vexyon-tools || true"
+            "mkdir -p /target/mnt/vexyon-tools",
+            format!("mount -o ro /dev/disk/by-label/{TOOLS_LABEL} /target/mnt/vexyon-tools || true"),
+            "curtin in-target --target=/target -- sh /mnt/vexyon-tools/install.sh --unattended || true",
+            "umount /target/mnt/vexyon-tools || true"
         ])
     } else {
         json!([])
@@ -554,7 +562,10 @@ fn ubuntu(o: &Opts) -> Res<String> {
     ))
 }
 
-fn preseed(o: &Opts, kali: bool) -> Res<String> {
+/// `whole`: the disc brings everything. Kali's network repository moves every
+/// day and may not agree with the disc: a whole one is installed from itself,
+/// and the repository comes afterwards.
+fn preseed(o: &Opts, kali: bool, whole: bool, theirs: &str) -> Res<String> {
     let desktop = |d: &str| match (kali, d) {
         (_, "none") => "standard".to_string(),
         (true, "gnome") => "standard, desktop-gnome, meta-default".into(),
@@ -565,9 +576,15 @@ fn preseed(o: &Opts, kali: bool) -> Res<String> {
         (false, _) => "standard, desktop, gnome-desktop".into(),
     };
     let (mirror, dir) = if kali { ("http.kali.org", "/kali") } else { ("deb.debian.org", "/debian") };
-    let mut t = format!(
-        "d-i debian-installer/locale string {loc}.UTF-8\n\
+    let mut t = theirs.to_string();
+    t += &format!(
+        "\nd-i debian-installer/locale string {loc}.UTF-8\n\
          d-i keyboard-configuration/xkb-keymap select {lay}\n\
+         keyboard-configuration keyboard-configuration/modelcode string pc105\n\
+         keyboard-configuration keyboard-configuration/layoutcode string {lay}\n\
+         keyboard-configuration keyboard-configuration/variantcode string {var}\n\
+         keyboard-configuration keyboard-configuration/layout select -\n\
+         keyboard-configuration keyboard-configuration/variant select -\n\
          d-i netcfg/choose_interface select auto\n\
          d-i netcfg/get_hostname string {host}\n\
          d-i netcfg/get_domain string\n\
@@ -596,7 +613,8 @@ fn preseed(o: &Opts, kali: bool) -> Res<String> {
          d-i apt-setup/cdrom/set-first boolean false\n\
          d-i apt-setup/cdrom/set-next boolean false\n\
          d-i apt-setup/cdrom/set-failed boolean false\n\
-         d-i apt-setup/use_mirror boolean true\n\
+         d-i apt-setup/use_mirror boolean {net}\n\
+         d-i apt-setup/no_mirror boolean {nonet}\n\
          d-i apt-setup/disable-cdrom-entries boolean true\n\
          tasksel tasksel/first multiselect {tasks}\n\
          popularity-contest popularity-contest/participate boolean false\n\
@@ -609,14 +627,33 @@ fn preseed(o: &Opts, kali: bool) -> Res<String> {
          d-i debian-installer/exit/poweroff boolean true\n",
         loc = o.locale,
         lay = o.layout,
+        var = o.variant,
         host = o.host,
         u = o.user,
         pw = hashed(&o.password)?,
         tz = o.tz,
         tasks = desktop(&o.desktop),
+        net = !whole,
+        nonet = whole,
     );
+    if kali {
+        // it has no "security" and "updates" of its own, and Debian's do not serve
+        t += "d-i apt-setup/services-select multiselect\n";
+    }
+    // The package asks for the layout again unless these two count as answered,
+    // and then it takes the plain variant: a real one is written at the end.
+    let mut last = vec![];
+    if !o.variant.is_empty() {
+        last.push(format!("sed -i 's/^XKBVARIANT=.*/XKBVARIANT=\"{}\"/' /target/etc/default/keyboard", o.variant));
+    }
+    if whole {
+        last.push(format!("ls /target/etc/apt/sources.list.d/*.sources >/dev/null 2>&1 || echo 'deb http://{mirror}{dir} kali-rolling main contrib non-free non-free-firmware' > /target/etc/apt/sources.list"));
+    }
     if o.tools {
-        t += &format!("d-i preseed/late_command string in-target sh -c '{}'\n", tools_line());
+        last.push("cp /vexyon-guest /target/usr/local/bin/vexyon-guest && in-target /usr/local/bin/vexyon-guest install --unattended".into());
+    }
+    if !last.is_empty() {
+        t += &format!("d-i preseed/late_command string {}; true\n", last.join("; "));
     }
     Ok(t)
 }
@@ -670,7 +707,7 @@ fn arch(o: &Opts) -> Res<String> {
         _ => "sddm",
     };
     let tools = if o.tools {
-        format!("mkdir -p /mnt/run/vexyon-tools\nmount -o ro /dev/disk/by-label/{TOOLS_LABEL} /mnt/run/vexyon-tools && arch-chroot /mnt sh /run/vexyon-tools/install.sh --unattended || true\numount /mnt/run/vexyon-tools || true\n")
+        format!("mkdir -p /mnt/mnt/vexyon-tools\nmount -o ro /dev/disk/by-label/{TOOLS_LABEL} /mnt/mnt/vexyon-tools && arch-chroot /mnt sh /mnt/vexyon-tools/install.sh --unattended || true\numount /mnt/mnt/vexyon-tools || true\n")
     } else {
         String::new()
     };
@@ -726,11 +763,11 @@ systemctl poweroff
     ))
 }
 
-/// A cpio archive with one file: glued to the installer's initrd, the kernel
-/// unpacks both.
-fn cpio(name: &str, data: &[u8]) -> Vec<u8> {
+/// A cpio archive: glued to the installer's initrd, the kernel unpacks both.
+fn cpio(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
     let mut o = vec![];
-    for (n, d, mode) in [(name, data, 0o100600u32), ("TRAILER!!!", &[][..], 0)] {
+    for (n, d, mode) in files.iter().copied().chain([("TRAILER!!!", &[][..], 0)]) {
+        let mode = if mode == 0 { 0 } else { 0o100000 | mode };
         o.extend(b"070701");
         for v in [1, mode, 0, 0, 1, 0, d.len() as u32, 0, 0, 0, 0, n.len() as u32 + 1, 0] {
             o.extend(format!("{v:08x}").bytes());
@@ -800,19 +837,27 @@ fn make(dir: &str, path: &str) -> Res<Value> {
                 l.args.clone()
             }
             "fedora" | "rhel" => {
-                extra = cpio("ks.cfg", kickstart(&o, l.family == "fedora", iso.find("BaseOS").is_some())?.as_bytes());
+                extra = cpio(&[("ks.cfg", kickstart(&o, l.family == "fedora", iso.find("BaseOS").is_some())?.as_bytes(), 0o600)]);
                 format!("{} inst.ks=file:/ks.cfg", l.args)
             }
             f => {
-                extra = cpio("preseed.cfg", preseed(&o, f == "kali")?.as_bytes());
+                // Debian's installer looks for packages in every CD drive, and
+                // stops to say that ours have none: no discs for it. The
+                // guest tools go in here too.
+                let whole = l.args.contains("offline");
+                let theirs = iso.text("simple-cdd/default.preseed").filter(|_| !l.args.is_empty()).unwrap_or_default();
+                let answers = preseed(&o, f == "kali", whole, &theirs)?;
+                let guest = match Iso::open(&o.tools_iso).ok().filter(|_| o.tools) {
+                    Some(t) => t.find("vexyon-guest").and_then(|n| t.read_all(&n).ok()).unwrap_or_default(),
+                    None => vec![],
+                };
+                extra = cpio(&[("preseed.cfg", answers.as_bytes(), 0o600), ("vexyon-guest", &guest, 0o755)]);
                 // before the preseed is read: what the first questions need
-                format!("auto=true priority=critical locale={}.UTF-8 keymap={} hostname={} ---", o.locale, o.layout, o.host)
+                format!("auto=true priority=critical locale={}.UTF-8 keymap={} hostname={} {} ---", o.locale, o.layout, o.host, l.args)
             }
         };
         if label == "CIDATA" {
             files.insert("meta-data".into(), text(format!("instance-id: vexyon-{}\nlocal-hostname: {}\n", now("%s"), o.host)));
-        } else {
-            files.insert("readme.txt".into(), text("Vexyon: unattended installation\n".into()));
         }
         iso.copy_to(&l.kernel, &mut create(dir, "kernel")?).map_err(io)?;
         let mut f = create(dir, "initrd")?;
@@ -821,7 +866,13 @@ fn make(dir: &str, path: &str) -> Res<Value> {
         f.write_all(&vec![0; pad as usize]).and_then(|_| f.write_all(&extra)).map_err(io)?;
         create(dir, "cmdline")?.write_all(args.trim().as_bytes()).map_err(io)?;
     }
-    iso::write(&mut create(dir, "seed.iso")?, label, &files).map_err(io)?;
+    if !files.is_empty() {
+        iso::write(&mut create(dir, "seed.iso")?, label, &files).map_err(io)?;
+    }
+    // Vm.qml puts the tools disc in when it sees this
+    if o.tools && !matches!(family, "debian" | "kali") {
+        create(dir, "tools")?;
+    }
     Ok(json!({ "family": family }))
 }
 
@@ -870,7 +921,7 @@ mod tests {
     fn o() -> Opts {
         Opts {
             user: "pepa".into(), password: "a<b&\"c'$x".into(), host: "vm".into(), uefi: true, edition: 1, desktop: "".into(), locale: "es_ES".into(),
-            layout: "es".into(), variant: "".into(), tz: "Europe/Madrid".into(), virtio: "".into(), tools: true,
+            layout: "es".into(), variant: "".into(), tz: "Europe/Madrid".into(), virtio: "".into(), tools: true, tools_iso: "".into(),
         }
     }
 
@@ -891,7 +942,7 @@ mod tests {
         }
         let y = ubuntu(&o()).unwrap();
         serde_json::from_str::<Value>(y.strip_prefix("#cloud-config\n").unwrap()).unwrap();
-        for t in [preseed(&o(), true), kickstart(&o(), true, false), arch(&o())] {
+        for t in [preseed(&o(), true, true, ""), kickstart(&o(), true, false), arch(&o())] {
             assert!(!t.unwrap().contains("a<b"));
         }
     }
@@ -902,6 +953,6 @@ mod tests {
         assert_eq!(menu_args("title a\noptions archisobasedir=arch x=1\n", &["options"]), "archisobasedir=arch x=1");
         assert!(valid_user("pepa_1") && !valid_user("Pepa") && !valid_user("root") && !valid_user("a b") && !valid_user(""));
         assert_eq!(b64(b"ab"), "YWI=");
-        assert_eq!(cpio("a", b"xyz").len() % 512, 0);
+        assert_eq!(cpio(&[("a", b"xyz", 0o600)]).len() % 512, 0);
     }
 }
