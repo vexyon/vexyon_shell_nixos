@@ -381,6 +381,7 @@ Singleton {
         root._primeStarted = true;
         root.refresh();
         root.detect();
+        root.detectGpu();   // de esto depende que Iniciar lleve 3D
     }
     onEnabledChanged: if (root.enabled && root._primeWanted) root.prime()
 
@@ -502,6 +503,10 @@ Singleton {
             return I18n.t("A file with that name already exists. Choose another name.");
         if (t.indexOf("@@GPUBUSY") !== -1)
             return I18n.t("The GPU passed to this VM is in use on this computer, so it cannot be handed over. Close these programs first:") + " " + t.split("\t")[1];
+        if (t.indexOf("virgl is not yet migratable") !== -1)
+            return I18n.t("With 3D acceleration, the memory of a running VM cannot be saved. Shut it down to take the snapshot, or turn 3D off in Display.");
+        if (t.indexOf("require QCOW2 nvram format") !== -1)
+            return I18n.t("With UEFI, a snapshot can only be taken with the VM off. Shut it down first.");
         if (t.indexOf("venus") !== -1)
             return t + "\n\n" + I18n.t("Vulkan (Venus) needs a virglrenderer built with Venus and a Vulkan driver for that GPU on this computer. Choose OpenGL (virgl) in Display → 3D acceleration; it works without them.");
         if (t.indexOf("vfio") !== -1 || t.indexOf("VFIO") !== -1 || t.indexOf("iommu") !== -1)
@@ -591,9 +596,19 @@ Singleton {
     //  Abre SIEMPRE la pantalla al terminar, aunque openOnStart esté apagado.
     //  Con un estado guardado (managedsave) no se hace: `create` lo
     //  ignoraría y quedaría un estado viejo para el próximo Iniciar.
+    //  Las VMs Linux nuevas llevan 3D de fábrica (`accel` en sus metadatos,
+    //  setAccel): el Iniciar normal hace lo mismo, en la GPU que dibuja esta
+    //  sesión (`dgpu.session`), y si ese arranque falla se arranca sin 3D y se
+    //  dice. El botón pide la GPU dedicada, y si falla, lo cuenta.
     function start(name, on3d) {
         root._startedName = name;
         root._started3d = on3d === true && root.dgpu.render !== "";
+        var can = root.dgpu.session !== "" && root.dgpu.gl3d !== "0";
+        var x3d = function(node) {
+            return "$V dumpxml --inactive " + q(name) + " | " + q(root.xmlBin) + " gpu3d " + q(node) + " " + q(root.dgpu.session) + " " + q((root.dgpu.venus === "1" ? "" : "venus,") + (root.nvidiaNode(node) ? "native" : "")) +
+                   " | $V create /dev/stdin >/dev/null";
+        };
+        var plain = "$V start " + q(name) + " >/dev/null";
         //  `&&`, no `;`: si el arranque falla, la orden acaba YA con su error.
         //  Con `;` esperaba 10 s a un display que no iba a llegar y salía con
         //  el código del bucle (0): el fallo pasaba por éxito y se abría el
@@ -607,9 +622,13 @@ Singleton {
         //  Primera vez de una instalación desatendida: ver _installStart.
         var go = root._installStart(name) + "elif :; then " + (root._started3d
             ? "$V dominfo " + q(name) + " 2>/dev/null | grep -q '^Managed save: *yes' && { echo @@SAVED >&2; exit 1; }; " +
-              "$V dumpxml --inactive " + q(name) + " | " + q(root.xmlBin) + " gpu3d " + q(root.dgpu.render) +
-              " | $V create /dev/stdin >/dev/null"
-            : "$V start " + q(name) + " >/dev/null") + "; fi";
+              x3d(root.dgpu.render)
+            : !can ? plain :
+              "if $V dumpxml --inactive " + q(name) + " | " + q(root.xmlBin) + " info | grep -q '^@@ACCEL\ton' && " +
+              "! $V dominfo " + q(name) + " | grep -q '^Managed save: *yes'; then " +
+              "E=$( { " + x3d(root.dgpu.session) + "; } 2>&1 ) || { " + plain + " && printf '@@WARN %s\t%s\n' " +
+                q("Started without 3D acceleration, which failed:") + " \"$(printf '%s' \"$E\" | tr '\n' ' ')\" >&2; }; " +
+              "else " + plain + "; fi") + "; fi";
         root.run("start", root._pciGuard(name) + root._netsUp(name) + go + wait);
     }
 
@@ -1605,6 +1624,14 @@ Singleton {
     function setGl3d(name, mode, hostmem, blob) {
         root.run("gl3d", root.editXml(name, "gl3d " + q(mode) + " " + q("" + hostmem) + " " + q(blob ? "on" : "off")));
     }
+    //  3D en cada Iniciar, y cómo llega la imagen a la ventana (copiada o
+    //  compartida: vm_xml.rs, gpu3d).
+    function setAccel(name, on) { root.run("gl3d", root.editXml(name, "accel " + (on ? "on" : "off"))); }
+    function setFrames(name, how) { root.run("gl3d", root.editXml(name, "frames " + q(how))); }
+    //  ¿Puede este equipo dar 3D a una VM? (GPU de la sesión con render node y
+    //  un QEMU con egl-headless)
+    function nvidiaNode(node) { return node === root.dgpu.render && root.dgpu.driver === "nvidia"; }
+    readonly property bool can3d: root.dgpu.session !== "" && root.dgpu.gl3d === "1"
     //  Passthrough VFIO: todas las funciones de la GPU (vídeo y su audio HDMI)
     //  van juntas; libvirt las desata del anfitrión al arrancar (managed).
     function addPci(name, addrs) { root.run("pci", root.editXml(name, "pci-add " + addrs.map(q).join(" "))); }
@@ -2417,7 +2444,8 @@ Singleton {
         //  Los mismos retoques que «Optimizar», y los discos de la instalación.
         var pipe = " | " + q(root.xmlBin) + " tune " + (win ? "windows" : "linux") +
             (seed ? " | " + q(root.xmlBin) + " cd-add \"${CDS[@]}\"" : "") +
-            (o.auto ? " | " + q(root.xmlBin) + " install " + (win ? "windows" : "linux") : "");
+            (o.auto ? " | " + q(root.xmlBin) + " install " + (win ? "windows" : "linux") : "") +
+            (!win && root.can3d ? " | " + q(root.xmlBin) + " accel on" : "");
         var xml = root.domainXml(o, "@@VEXYONDISK@@");
         // El XML viaja por stdin de `cat` a un temporal del propio bash: así no
         // hay que escribir un fichero desde QML ni escapar el XML en la línea.
@@ -2752,7 +2780,7 @@ Singleton {
     //  `gl3d`: si el QEMU de libvirt tiene la pantalla egl-headless
     //  (domcapabilities). "0" -> botón gris con el motivo; "?" (libvirt no
     //  respondió) -> se deja intentar, el error de arranque dirá qué pasa.
-    property var dgpu: ({ state: "none", name: "", why: "", driver: "", render: "", gl3d: "?" })
+    property var dgpu: ({ state: "none", name: "", why: "", driver: "", render: "", session: "", gl3d: "?", venus: "0" })
     readonly property string gpuBin: {
         var d = Quickshell.env("VEXYON_BIN_DIR");
         var base = (d && d !== "") ? d : Quickshell.env("HOME") + "/.config/vexyon/bin";
@@ -3060,7 +3088,7 @@ Singleton {
     function parseDetail(text) {
         var d = { disks: [], nics: [], ctrls: [], video: null, cpu: null, boot: [],
                   chans: [], fs: [], usbdevs: [], graphics: null, redir: 0,
-                  desc: "", title: "", firmware: "bios", sound: "", tpm: null, os: "", install: "", tuned: false,
+                  desc: "", title: "", firmware: "bios", sound: "", tpm: null, os: "", install: "", tuned: false, accel: false, frames: "copied",
                   pcidevs: [], gl3d: { mode: "virgl", hostmem: "0", blob: "off" } };
         var sizes = {};
         var lines = text.split("\n");
@@ -3110,6 +3138,7 @@ Singleton {
             case "@@OS":    d.os = f[1] || ""; break;
             case "@@INSTALL": d.install = f[1] || ""; break;
             case "@@TUNED": d.tuned = f[1] === "1"; break;
+            case "@@ACCEL": d.accel = f[1] === "on"; d.frames = f[2] || "copied"; break;
             case "@@TITLE": d.title = f[1] || ""; break;
             }
         }
@@ -3271,13 +3300,18 @@ Singleton {
         id: gpuProbe
         // Es un binario de Rust: con `bash` delante (como cuando era un script)
         // fallaba en Arch, y sin error a la vista el botón 3D no salía nunca.
-        // La pregunta a libvirt, solo si hay GPU que ofrecer (on/main).
+        // La pregunta a libvirt, solo si hay una GPU con render node.
         command: ["bash", "-c",
             "o=$(\"$0\" offload); printf '%s\\n' \"$o\"; " +
-            "case \"$o\" in *state=on*|*state=main*) " +
+            "case \"$o\" in *session=/dev/*) " +
             "  if c=$(virsh -c " + root.uri + " domcapabilities 2>/dev/null); then " +
             "    case \"$c\" in *'<value>egl-headless</value>'*) echo gl3d=1 ;; *) echo gl3d=0 ;; esac; " +
-            "  else echo gl3d=?; fi ;; esac",
+            "  else echo gl3d=?; fi ;; esac; " +
+            //  Venus dibuja en un proceso aparte, y libvirt arranca QEMU sin
+            //  permiso para crearlo (seccomp, spawn=deny; medido: la VM se queda
+            //  sin pantalla). Solo funciona si alguien quitó el seccomp de
+            //  TODAS las VMs, cosa que Vexyon no hace.
+            "grep -qsE '^ *seccomp_sandbox *= *0' /var/lib/libvirt/qemu.conf /etc/libvirt/qemu.conf && echo venus=1 || echo venus=0",
             root.gpuBin]
         stdout: StdioCollector {
             onStreamFinished: {
@@ -3290,7 +3324,8 @@ Singleton {
                 var rn = /^\/dev\/dri\/renderD\d+$/.test(m.render || "") ? m.render : "";
                 root.dgpu = {
                     state: st, name: m.name || "", why: m.why || "", driver: m.driver || "",
-                    render: rn, gl3d: m.gl3d || "?"
+                    render: rn, gl3d: m.gl3d || "?", venus: m.venus || "0",
+                    session: /^\/dev\/dri\/renderD\d+$/.test(m.session || "") ? m.session : ""
                 };
             }
         }

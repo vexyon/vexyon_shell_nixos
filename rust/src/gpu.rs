@@ -183,6 +183,9 @@ hl.env(\"__VK_LAYER_NV_optimus\", \"non_NVIDIA_only\")
 ///           supergfxctl-integrated, supergfxctl-vfio
 ///   env     what puts ONE app on the dGPU: NVIDIA's three variables (the ones
 ///           prime-run sets) or, with Mesa, DRI_PRIME with its PCI slot
+/// …and `session=`, the render node of the GPU that draws this computer's own
+/// session, which is where VMs with 3D by default draw theirs (on a laptop the
+/// other one stays asleep).
 fn offload(g: &Gpus) -> String {
     let driver = |dev: &str| {
         let l = format!("{dev}/driver");
@@ -244,7 +247,14 @@ fn offload(g: &Gpus) -> String {
             }
         }
     }
-    format!("state={st}\nname={name}\nwhy={why}\ndriver={drv}\nenv={envs}\nrender={render}\n")
+    let node = |c: &Card| {
+        let mut nodes = listdir(&format!("{}/drm", c.dev));
+        nodes.sort();
+        nodes.iter().find(|n| n.starts_with("renderD")).map(|n| format!("/dev/dri/{n}")).unwrap_or_default()
+    };
+    let own = if hybrid || g.cards.len() == 1 { g.igpu.and_then(|i| g.cards.get(i)).or(g.cards.first()) } else { best(None) };
+    let session = own.map(node).unwrap_or_default();
+    format!("state={st}\nname={name}\nwhy={why}\ndriver={drv}\nenv={envs}\nrender={render}\nsession={session}\n")
 }
 
 pub fn detect_main(a: Vec<String>) -> i32 {

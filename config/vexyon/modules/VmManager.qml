@@ -589,7 +589,7 @@ FloatingWindow {
             return I18n.t("3D acceleration is not available: the GPU has no render node (/dev/dri/renderD*).");
         if (g.gl3d === "0")
             return I18n.t("3D acceleration is not available: this QEMU was built without 3D display support. The QEMU the Vexyon installer sets up has it (qemu-desktop on Arch, qemu_kvm on NixOS).");
-        return I18n.t("3D acceleration: the VM draws its graphics on %1 (virtio-gpu with virgl), for that start only — a normal Start is unchanged. Linux guests only: Windows has no 3D driver for it and shows a basic display.")
+        return I18n.t("Start with 3D acceleration: the VM draws its graphics on %1 for that start only, whatever is set in Display → 3D acceleration. Linux guests only: Windows has no 3D driver for it and shows a basic display.")
                    .arg(g.name !== "" ? g.name : I18n.t("the GPU"));
     }
 
@@ -3170,21 +3170,38 @@ Fold {
 
                                     // ---- aceleración 3D ----
                                     Sec { text: I18n.t("3D ACCELERATION") }
-                                    //  viogpu3d (virtio-win PR #943, sin fusionar) y su derivado
-                                    //  Triton necesitan un virglrenderer PARCHEADO en el anfitrión
-                                    //  y un driver firmado en modo de prueba dentro de Windows, con
-                                    //  cuelgues reportados en el propio PR: no se puede instalar
-                                    //  «de serie» sin sustituir librerías del sistema. No se ofrece.
+                                    //  Los drivers que hay (diciembre de 2026): viogpu3d (virtio-win
+                                    //  PR #943, sin fusionar) y su derivado Triton necesitan QEMU y
+                                    //  virglrenderer PARCHEADOS; vgpu3d va con los de la distribución,
+                                    //  pero dibuja con Venus, o sea con seccomp_sandbox=0 para TODAS
+                                    //  las VMs (ver Vm.dgpu.venus), y con Windows en modo de prueba.
+                                    //  Decisión pendiente del dueño: PROJECT_STATE.md.
                                     Note {
                                         visible: vm.selWin
                                         tone: "warn"
-                                        text: I18n.t("Windows guests get no 3D here. The only virtio-gpu 3D driver for Windows (viogpu3d, and its Triton fork) is experimental: it needs a patched virglrenderer on this computer and a test-signed driver inside Windows, and crashes are reported, so Vexyon does not offer it. For 3D in Windows, pass a second GPU to the VM (below).")
+                                        text: I18n.t("Windows guests get no 3D here. The drivers that share the GPU are experimental: they need a patched QEMU, or lowering the protection of every VM on this computer (seccomp), and Windows in test mode, without Secure Boot. Vexyon does not do that by itself. For 3D in Windows, pass a second GPU to the VM (below).")
                                     }
                                     ColumnLayout {
                                         Layout.fillWidth: true
                                         visible: !vm.selWin
                                         spacing: 8
-                                        Note { text: I18n.t("Used by “Start with 3D acceleration” (Linux guests): OpenGL through virgl, and optionally Vulkan through Venus. The saved VM does not change: a normal Start uses its usual display.") }
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 10
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: I18n.t("3D acceleration on every start")
+                                                color: Theme.text; wrapMode: Text.Wrap
+                                                font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 1
+                                            }
+                                            Toggle {
+                                                checked: Vm.detail.accel === true
+                                                enabled: !Vm.busy && (Vm.can3d || Vm.detail.accel === true)
+                                                opacity: enabled ? 1 : 0.5
+                                                onToggled: function(v) { Vm.setAccel(vm.selected, v); }
+                                            }
+                                        }
+                                        Note { text: I18n.t("The VM draws with this computer's GPU, which goes on using it: smooth animations and OpenGL (virgl). New Linux VMs have it on. If a start with 3D fails, the VM starts without it and you are told. “Start with 3D acceleration” does it once, on the dedicated GPU. While 3D is on, snapshots need the VM off.") }
                                         Note {
                                             visible: Vm.dgpu.state === "none"
                                             tone: "warn"
@@ -3194,19 +3211,46 @@ Fold {
                                             Layout.fillWidth: true
                                             value: Vm.detail.gl3d.mode
                                             options: [ { key: "virgl", label: I18n.t("OpenGL (virgl)") },
-                                                       { key: "venus", label: I18n.t("OpenGL + Vulkan (Venus)") } ]
+                                                       { key: "venus", label: I18n.t("OpenGL + Vulkan (Venus)"), off: Vm.dgpu.venus !== "1" },
+                                                       { key: "native", label: I18n.t("Native (Intel and AMD)"), off: Vm.nvidiaNode(Vm.dgpu.session) } ]
                                             onPicked: function(k) {
+                                                if ((k === "venus" && Vm.dgpu.venus !== "1") || (k === "native" && Vm.nvidiaNode(Vm.dgpu.session))) return;
                                                 var g = Vm.detail.gl3d;
-                                                Vm.setGl3d(vm.selected, k, k === "venus" && g.hostmem === "0" ? "4096" : g.hostmem,
-                                                           k === "venus" || g.blob === "on");
+                                                Vm.setGl3d(vm.selected, k, k !== "virgl" && g.hostmem === "0" ? "4096" : g.hostmem,
+                                                           k !== "virgl" || g.blob === "on");
                                             }
                                         }
                                         Note {
-                                            visible: Vm.detail.gl3d.mode === "venus"
+                                            visible: Vm.dgpu.venus !== "1"
+                                            tone: Vm.detail.gl3d.mode === "venus" ? "warn" : "info"
+                                            text: I18n.t("Vulkan (Venus) cannot be used on this computer: libvirt does not let QEMU create the process that draws it (seccomp), and allowing it would lower the protection of every VM. A VM set to it uses OpenGL.")
+                                        }
+                                        Note {
+                                            visible: Vm.detail.gl3d.mode === "venus" && Vm.dgpu.venus === "1"
                                             tone: "warn"
                                             text: I18n.t("Venus is experimental. It needs, on this computer, a Vulkan driver for that GPU and a virglrenderer built with Venus, and Mesa 24.2 or newer inside the guest. If the VM does not start or shows errors, go back to OpenGL.")
                                         }
+                                        Note {
+                                            visible: Vm.detail.gl3d.mode === "native"
+                                            tone: "warn"
+                                            text: I18n.t("Native: the guest uses the real Mesa driver of an Intel or AMD GPU. Experimental, and not tested by Vexyon. It needs QEMU 11 and virglrenderer 1.3 here, and inside kernel 6.14 and Mesa 26.1 (Intel) or 25.0 (AMD). If there is no picture, go back to OpenGL.")
+                                        }
                                         Fold {
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 10
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    text: I18n.t("Hand frames to the window without copying them")
+                                                    color: Theme.text; wrapMode: Text.Wrap
+                                                    font.family: Theme.fontFamily; font.pixelSize: Theme.fontSize - 1
+                                                }
+                                                Toggle {
+                                                    checked: Vm.detail.frames === "shared"
+                                                    onToggled: function(v) { Vm.setFrames(vm.selected, v ? "shared" : "copied"); }
+                                                }
+                                            }
+                                            Note { text: I18n.t("Less processor on a 4K window (13 % of a core instead of 48 %, measured). In exchange the guest's GPU waits for each frame to be shown, so games and benchmarks do not go beyond the screen's rate. Off, the picture is as smooth.") }
                                             RowLayout {
                                                 Layout.fillWidth: true
                                                 spacing: 10
@@ -3218,7 +3262,7 @@ Fold {
                                                 }
                                                 Toggle {
                                                     checked: Vm.detail.gl3d.blob === "on"
-                                                    enabled: Vm.detail.gl3d.mode !== "venus"
+                                                    enabled: Vm.detail.gl3d.mode === "virgl"
                                                     onToggled: function(v) { Vm.setGl3d(vm.selected, Vm.detail.gl3d.mode, Vm.detail.gl3d.hostmem, v); }
                                                 }
                                             }
@@ -3229,11 +3273,11 @@ Fold {
                                             Segmented {
                                                 Layout.fillWidth: true
                                                 value: Vm.detail.gl3d.hostmem
-                                                options: [ { key: "0", label: I18n.t("No window"), off: Vm.detail.gl3d.mode === "venus" },
+                                                options: [ { key: "0", label: I18n.t("No window"), off: Vm.detail.gl3d.mode !== "virgl" },
                                                            { key: "1024", label: "1 GiB" }, { key: "2048", label: "2 GiB" },
                                                            { key: "4096", label: "4 GiB" }, { key: "8192", label: "8 GiB" } ]
                                                 onPicked: function(k) {
-                                                    if (k === "0" && Vm.detail.gl3d.mode === "venus") return;
+                                                    if (k === "0" && Vm.detail.gl3d.mode !== "virgl") return;
                                                     Vm.setGl3d(vm.selected, Vm.detail.gl3d.mode, k, Vm.detail.gl3d.blob === "on");
                                                 }
                                             }

@@ -22,6 +22,8 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
   them the disc is put in by itself, with a notice.
 - **The display follows the window on every Linux** too: also on Xfce and on the
   window managers that only listed the new size.
+- **3D by default in new Linux VMs**, sharing this computer's GPU. If it fails,
+  the VM starts without it and says so.
 - **Shared folders in Windows VMs**: they show up as a drive.
 - **Fast Windows VMs.** New ones get virtio disk and network from the start,
   Hyper-V enlightenments, one processor with several cores, a clock in local
@@ -50,6 +52,8 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
 
 ### Changed
 
+- Vulkan (Venus) cannot be chosen when libvirt's seccomp is on: the VM came up
+  without a display.
 - **Wallpapers are ordinary images.** Vexyon no longer draws a wallpaper on
   the fly. There is one image per theme (33, the store's themes included,
   3840x2160), copied once into the wallpapers folder. While one of them is

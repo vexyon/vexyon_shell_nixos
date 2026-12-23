@@ -20,6 +20,56 @@ VEXYON OUT-OF-THE-BOX POLICY Every Vexyon feature must ship together with all re
 
 PERMANENT POLICY: If Vexyon's installation changes, its GitHub README.md MUST be updated in the same development task. No exceptions.
 
+## Session (VMs, phase 4): 3D by default in Linux VMs
+
+### Measured (RTX 5080, Arch and Kali inside, virt-viewer on a 60 Hz headless output)
+
+| | glmark2 | animation, window commits per second | CPU of QEMU / viewer (% of a core) |
+|---|---|---|---|
+| virgl, frames copied, 1600x900 | 7791 | 64 | 27 / 4 |
+| same, 2560x1440 | | 64 | 33 / 8 |
+| same, 3840x2160 | | not counted (72 drawn inside) | 48 / 12 |
+| virgl, SPICE GL (frames shared), 1600x900 | 132 | 61 | 12 / 11 |
+| same, 3840x2160 | | 60 | 13 / 29 |
+| Kali Xfce 1920x1033, 3D by default | | 66 | 51 / 14 |
+| Kali Xfce 1920x1033, no 3D | | 63 | 162 / 6 |
+
+- The plan expected SPICE GL to be the way. It does work with NVIDIA, and saves
+  processor at 4K, but QEMU stops the guest's GPU until the viewer has shown
+  each frame: 3D that runs free falls from thousands of frames to about twice
+  the screen's rate. Copying is the default; sharing is an option per VM.
+- **Venus does not start under libvirt's seccomp**: virglrenderer draws Vulkan in
+  a process of its own and QEMU is started with `spawn=deny`. The guest's driver
+  gives up and there is no display. The option that was already in Vexyon
+  could only leave a VM without a picture. It is now off, with the reason,
+  unless `seccomp_sandbox = 0` is set, and a VM that has it uses virgl.
+- The native context (Intel, AMD) can be chosen, marked as not tested. On NVIDIA
+  the guest's screen stays black (seen in Kali): not offered there.
+
+### What changed
+
+- `accel='on'` in the VM's metadata: a plain Start does what the 3D button does,
+  on the GPU that draws this session (`session=` in `vexyon-gpu-detect offload`:
+  on a laptop the dedicated one stays asleep). If that start fails, the VM
+  starts without 3D and an amber notice says why. New Linux VMs have it if the
+  computer can. The saved definition never carries 3D.
+- The button **Start with 3D acceleration** stays.
+- The GPU detection was called through `bash`; being a native program now, on
+  Arch it always failed and the button never showed up.
+
+### Verified
+
+- Start with 3D, and the fallback: with a render node that does not exist the
+  VM started without 3D and the notice appeared.
+- A live snapshot with 3D is refused by QEMU, and one of a running UEFI VM by
+  libvirt (that was so before; its variables are kept in raw). Both now say
+  what to do instead of the raw error. With the VM off they work.
+- The package and the owner's whole NixOS configuration build with this tree.
+
+### NOT verified
+
+- Intel and AMD GPUs, hybrid laptops, a real 240 Hz screen.
+
 ## Session (VMs, phase 3): files between this computer and a VM — Ctrl+C / Ctrl+V, dragging, shared folders in Windows
 
 ### How it works

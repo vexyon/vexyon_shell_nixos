@@ -102,6 +102,7 @@ fn info(root: &El) -> String {
     let own = root.find("metadata").and_then(|m| m.kids.iter().find(|k| k.name == qn(VX_NS, "vm")));
     rec(&mut o, "@@INSTALL", &[at(own, "install")]);
     rec(&mut o, "@@TOOLS", &[at(own, "tools")]);
+    rec(&mut o, "@@ACCEL", &[at(own, "accel"), if frames_shared(root) { "shared" } else { "copied" }]);
     // Tuned for its system? What Optimize would change shows up here.
     let hv = root.find("features").and_then(|f| f.find("hyperv")).is_some_and(|h| h.has("stimer"));
     rec(&mut o, "@@TUNED", &[if hv { "1" } else { "0" }]);
@@ -215,7 +216,7 @@ fn video(root: &mut El, a: Args) -> Res {
     Ok(())
 }
 
-/// gpu3d RENDER_NODE — the SAME domain with 3D acceleration on that GPU, for
+/// gpu3d RENDER_NODE [SESSION_NODE [MODE,…]] — the SAME domain with 3D acceleration on that GPU, for
 /// `virsh create`: a one-off start with the same name and UUID, so the saved
 /// definition does not change.
 ///   * video: virtio-gpu with accel3d (virgl): QEMU makes virtio-vga-gl;
@@ -224,12 +225,26 @@ fn video(root: &mut El, a: Args) -> Res {
 ///   * the usual SPICE stays, WITHOUT GL: QEMU copies every finished frame
 ///     into it, so virt-viewer needs no GPU and no buffer import from
 ///     another card (what breaks SPICE GL across GPUs).
+///
+/// Or, with frames='shared' and only when both nodes are the same GPU, SPICE
+/// WITH GL: the viewer gets the frame itself. Measured on an RTX 5080: at 4K,
+/// 13 % of a core instead of 48 %, both at 60 Hz. But QEMU stops the guest's
+/// GPU until the viewer has shown each frame, and free-running 3D falls from
+/// thousands of frames to twice the screen's rate: that is why it is an option.
 fn gpu3d(root: &mut El, a: Args) -> Res {
     let node = arg(a, 0)?;
     if !node.starts_with("/dev/dri/") {
         return Err(format!("render node inválido: {node}"));
     }
-    let (mode, hostmem, blob) = gl_settings(root);
+    let (mut mode, mut hostmem, mut blob) = gl_settings(root);
+    // The third argument names the modes this computer cannot do. Venus:
+    // libvirt does not let QEMU create the process it draws in, unless told so
+    // for all VMs. Native, on NVIDIA: there is no such thing. With either the
+    // guest would come up without a desktop.
+    if a.get(2).is_some_and(|s| s.split(',').any(|m| m == mode)) {
+        (mode, hostmem, blob) = ("virgl".into(), "0".into(), "off".into());
+    }
+    let shared = frames_shared(root) && a.get(1).is_some_and(|s| s == node);
     let mut m = El::new("model").with(&[("type", "virtio"), ("heads", "1"), ("primary", "yes")]);
     if blob == "on" {
         // The guest and QEMU share the buffers instead of copying them; libvirt
@@ -250,8 +265,10 @@ fn gpu3d(root: &mut El, a: Args) -> Res {
     if hostmem != "0" {
         props.push(("hostmem", "unsigned", (hostmem.parse::<u64>().unwrap_or(0) << 20).to_string()));
     }
-    if mode == "venus" {
-        props.push(("venus", "bool", "true".into()));
+    match mode.as_str() {
+        "venus" => props.push(("venus", "bool", "true".into())),
+        "native" => props.push(("drm_native_context", "bool", "true".into())),
+        _ => {}
     }
     if !props.is_empty() {
         let q = |t: &str| qn(QEMU_NS, t);
@@ -273,6 +290,19 @@ fn gpu3d(root: &mut El, a: Args) -> Res {
     dev.remove_if(|g| g.is("graphics") && g.at("type") == "egl-headless");
     for g in dev.find_all_mut("graphics").filter(|g| g.at("type") == "spice") {
         g.remove_all("gl");
+        if shared {
+            // a local socket, handed over by libvirt: buffers do not travel
+            // over a network one
+            for k in ["port", "tlsPort", "autoport", "listen", "socket"] {
+                g.unset(k);
+            }
+            g.remove_all("listen");
+            g.push(El::new("listen").with(&[("type", "none")]));
+            g.push(El::new("gl").with(&[("enable", "yes"), ("rendernode", node)]));
+        }
+    }
+    if shared {
+        return Ok(());
     }
     let mut g = El::new("graphics").with(&[("type", "egl-headless")]);
     g.push(El::new("gl").with(&[("rendernode", node)]));
@@ -303,26 +333,50 @@ fn cpu(root: &mut El, a: Args) -> Res {
 const HOSTMEM_MIB: &[&str] = &["0", "1024", "2048", "4096", "8192"];
 
 /// (mode, hostmem MiB, blob) for "Start with 3D acceleration". Kept in the
-/// metadata, not in <video>, because the 3D start is a one-off. Venus forces
-/// blob and a hostmem window: it does not start without them.
+/// metadata, not in <video>, because the 3D start is a one-off. Venus and the
+/// native context force blob and a hostmem window: they do not start without
+/// them.
 fn gl_settings(root: &El) -> (String, String, String) {
     let e = root.find("metadata").and_then(|m| m.kids.iter().find(|k| k.name == qn(VX_NS, "vm")));
-    let venus = at(e, "gl") == "venus";
+    let mode = match at(e, "gl") { m @ ("venus" | "native") => m, _ => "virgl" };
+    let needs = mode != "virgl";
     let mut hostmem = match at(e, "hostmem") {
         h if HOSTMEM_MIB.contains(&h) => h,
         _ => "0",
     };
-    if venus && hostmem == "0" {
+    if needs && hostmem == "0" {
         hostmem = "4096";
     }
-    let blob = if venus || at(e, "blob") == "on" { "on" } else { "off" };
-    (if venus { "venus" } else { "virgl" }.into(), hostmem.into(), blob.into())
+    let blob = if needs || at(e, "blob") == "on" { "on" } else { "off" };
+    (mode.into(), hostmem.into(), blob.into())
 }
 
-/// gl3d virgl|venus HOSTMEM_MIB on|off
+fn frames_shared(root: &El) -> bool {
+    root.find("metadata").and_then(|m| m.kids.iter().find(|k| k.name == qn(VX_NS, "vm"))).is_some_and(|e| e.at("frames") == "shared")
+}
+
+/// accel on|off — whether a plain Start uses the 3D of gpu3d.
+fn accel(root: &mut El, a: Args) -> Res {
+    match arg(a, 0)? {
+        "on" => vx(root).set("accel", "on"),
+        _ => vx(root).unset("accel"),
+    }
+    Ok(())
+}
+
+/// frames shared|copied — see gpu3d.
+fn frames(root: &mut El, a: Args) -> Res {
+    match arg(a, 0)? {
+        "shared" => vx(root).set("frames", "shared"),
+        _ => vx(root).unset("frames"),
+    }
+    Ok(())
+}
+
+/// gl3d virgl|venus|native HOSTMEM_MIB on|off
 fn gl3d(root: &mut El, a: Args) -> Res {
     let (mode, hostmem, blob) = (arg(a, 0)?, arg(a, 1)?, arg(a, 2)?);
-    if !["virgl", "venus"].contains(&mode) {
+    if !["virgl", "venus", "native"].contains(&mode) {
         return Err(format!("modo 3D inválido: {mode}"));
     }
     if !HOSTMEM_MIB.contains(&hostmem) {
@@ -1022,7 +1076,7 @@ fn alias_path(root: &El, alias: &str) -> String {
     hit.map(|d| format!("{}\n", at(d.find("source"), "file"))).unwrap_or_default()
 }
 
-const ORDERS: &str = "alias-path|boot|cd-add|cd-del|clipboard|clone|controller-add|cpu|desc|disk-repath|files|filetransfer|firmware|fs-add|\
+const ORDERS: &str = "accel|alias-path|boot|cd-add|cd-del|clipboard|clone|controller-add|cpu|desc|disk-repath|files|filetransfer|firmware|frames|fs-add|\
 fs-del|gl3d|gpu3d|guest-agent|iface-get|iface-retarget|info|install|install-boot|nic-bridge|nic-mac|nic-model|nic-network|nic-user|\
 pci-add|pci-del|pci-list|pf-set|rename|scsi-virtio|sound|spice-agent|tools|tpm|tune|usb-add|usb-del|usbredir|vcpus|video|vram|webdav";
 
@@ -1051,6 +1105,8 @@ pub fn run(order: &str, a: Args, xml: &str) -> Result<String, String> {
         }
         "boot" => boot(r, a),
         "tune" => tune(r, a),
+        "accel" => accel(r, a),
+        "frames" => frames(r, a),
         "vcpus" => vcpus(r, a),
         "install" => install(r, a),
         "tools" => tools(r, a),
@@ -1166,6 +1222,18 @@ mod tests {
         let v = "<domain><vcpu current='2'>4</vcpu><cpu><topology sockets='2' cores='2' threads='1'/></cpu></domain>";
         let v = run("vcpus", &["6".into()], v).unwrap();
         assert!(v.contains("<vcpu>6</vcpu>") && v.contains("sockets=\"1\" cores=\"6\" threads=\"1\""), "{v}");
+    }
+
+    #[test]
+    fn frames_are_shared_only_on_one_gpu() {
+        let x = "<domain><metadata><v:vm xmlns:v='https://github.com/vexyon/vm' frames='shared'/></metadata><devices>\
+<graphics type='spice' autoport='yes'><listen type='address'/></graphics><video><model type='virtio'/></video></devices></domain>";
+        let go = |a: &[&str]| run("gpu3d", &a.iter().map(|s| s.to_string()).collect::<Vec<_>>(), x).unwrap();
+        let same = go(&["/dev/dri/renderD128", "/dev/dri/renderD128"]);
+        assert!(same.contains("<listen type=\"none\" />") && !same.contains("egl-headless") && !same.contains("autoport"));
+        for a in [&["/dev/dri/renderD129", "/dev/dri/renderD128"][..], &["/dev/dri/renderD128"]] {
+            assert!(go(a).contains("egl-headless") && !go(a).contains("listen type=\"none\""));
+        }
     }
 
     #[test]
