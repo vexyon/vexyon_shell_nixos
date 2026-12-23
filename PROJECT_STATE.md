@@ -20,6 +20,20 @@ VEXYON OUT-OF-THE-BOX POLICY Every Vexyon feature must ship together with all re
 
 PERMANENT POLICY: If Vexyon's installation changes, its GitHub README.md MUST be updated in the same development task. No exceptions.
 
+## Session (VMs, phase 5): 3D for Windows — stopped at a decision of the owner
+
+- vgpu3d, the only driver that runs on an unmodified QEMU (checked again in its
+  repository, December 2026), draws with Venus. Phase 4 showed why it asks for
+  `seccomp_sandbox = 0`: QEMU may not create the render server. That setting is
+  for ALL the VMs of the computer. The owner said to ask before touching it, so
+  nothing was installed or tried, and no switch was added for something that
+  has not been seen working.
+- viogpu3d (virtio-win PR #943, still open) and Triton need QEMU and
+  virglrenderer patched.
+- What was done: the Display section and Settings say this as it is.
+- To go on: the owner's yes to `seccomp_sandbox = 0` for a trial, then vgpu3d on a
+  temporary Windows 11 in test mode, without Secure Boot, and measuring.
+
 ## Session (VMs, phase 4): 3D by default in Linux VMs
 
 ### Measured (RTX 5080, Arch and Kali inside, virt-viewer on a 60 Hz headless output)

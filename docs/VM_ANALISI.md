@@ -218,6 +218,27 @@ reiniciar el compositor ni la sessió.
 - Pantalla: redimensionar, pantalla completa, dos monitors i escala.
 - Disc: `fio` i mida del qcow2 després d'esborrar 5 GB.
 
+## Com ha quedat (23 de desembre de 2026)
+
+El detall i les mesures són a `PROJECT_STATE.md`, una entrada per fase.
+
+| | Linux | Windows 11 | Windows 10 i Server |
+|---|---|---|---|
+| Guest tools soles | sí | sí | Server 2022 sí; la resta, sense provar |
+| Pantalla que segueix la finestra | sí | sí | Server 2022 sí |
+| Fitxers cap a la VM (Ctrl+V, arrossegar) | sí | sí | Server 2022: Ctrl+V |
+| Fitxers cap a l'equip | Ctrl+C sí; arrossegar, només amb X11 | sí | sense provar |
+| Carpeta compartida | sí | sí, com a unitat | Server 2022 sí |
+| 3D compartint la GPU | sí, de fàbrica (OpenGL) | pendent d'una decisió | no |
+
+El que el pla donava per bo i no ho és:
+
+- **SPICE GL no és el camí ràpid.** Amb NVIDIA funciona i gasta menys a 4K, però
+  QEMU atura la GPU de la VM a cada fotograma. Copiar és el mode per defecte.
+- **Venus no arrenca amb el seccomp de libvirt**, ni a Linux ni, per tant, amb
+  vgpu3d a Windows: `spawn=deny` no deixa crear el procés que dibuixa. Treure'l
+  és per a totes les VM de l'equip, i ho ha de decidir qui el fa servir.
+
 ## Text per enganxar a Claude Code en local
 
 ```text
