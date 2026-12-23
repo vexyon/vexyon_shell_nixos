@@ -183,6 +183,7 @@ extern "C" fn left(w: P, e: P, _: P) -> c_int {
         unsafe {
             if let Some(old) = s.last.replace(gdk_event_copy(e)) {
                 gdk_event_free(old);
+                return false; // asked already, and not back inside since
             }
         }
         true

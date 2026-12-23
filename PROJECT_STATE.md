@@ -20,6 +20,63 @@ VEXYON OUT-OF-THE-BOX POLICY Every Vexyon feature must ship together with all re
 
 PERMANENT POLICY: If Vexyon's installation changes, its GitHub README.md MUST be updated in the same development task. No exceptions.
 
+## Session (VMs, phase 3): files between this computer and a VM — Ctrl+C / Ctrl+V, dragging, shared folders in Windows
+
+### How it works
+
+- **`rust/link`**, the same code at both ends, over a virtio-serial port of the
+  VM (`org.vexyon.guest.0`). Chosen over vsock: signed driver in every Windows,
+  driver in every Linux, and libvirt opens it (`virDomainOpenChannel`) for
+  whoever may manage the VM, without root. libvirt is loaded with dlopen.
+- An end OFFERS what its user copied; the other may list and read that, and
+  nothing else. Links are named, never followed; the last four offers can be
+  read. No order writes anything on the other side.
+- **Nothing crosses until it is pasted.** On Linux, the other side's files are a
+  read-only FUSE folder (here `$XDG_RUNTIME_DIR/vexyon-vm/<VM>`); in Windows,
+  virtual files (FileGroupDescriptorW + FileContents). So the file manager that
+  pastes shows its own progress and can cancel.
+- **`vexyon-vm-link VM virt-viewer …`** opens the window and lives as long as it
+  does. No daemon, no polling. `VEXYON_DEBUG=1` traces it.
+- **`rust/viewer`**, a GTK 3 module that virt-viewer loads (`GTK_MODULES`), its
+  program untouched: what is dropped on the display goes through the link
+  (SPICE takes no folders), and a drag that leaves the window goes on here as a
+  drag of this desktop. The guest is asked what it carries by a momentary target
+  under the pointer that accepts nothing (OLE, XDND).
+- SPICE's agent sees the same copies and puts the NAMES of the files on the
+  other clipboard as text; text that names the offered files is replaced by
+  them again.
+- Windows: only SYSTEM may open the port. The service `VexyonGuest` opens it
+  and hands the handle to the agent of the active session; no data goes
+  through it. It also starts VirtioFsSvc the first time there is a shared
+  folder: Windows sets its driver up too late for it.
+- Per VM: Display → Advanced → *Copy and paste files* adds or removes the port.
+
+### Verified (a random 1 GiB file and a folder with accents, an empty folder and an empty file; SHA-256 of everything)
+
+| | here → VM | VM → here |
+|---|---|---|
+| Windows 11, Explorer | Ctrl+V, dropped: identical | Ctrl+C, dragged out, "Host computer": identical |
+| Server 2022, Explorer | Ctrl+V: identical | — |
+| Arch (Plasma, Wayland), Dolphin | Ctrl+V: identical | Ctrl+C: identical |
+| Fedora, Ubuntu, Debian (GNOME, Wayland), Files | Ctrl+V: identical | Ctrl+C: identical |
+| Kali (Xfce, X11), Thunar | Ctrl+V, dropped: identical | Ctrl+C: identical; dragged out: the folder is received, contents not compared |
+
+- 1 GiB from a Linux guest in 0.6-0.9 s; into Windows, under 13 s.
+- The binaries of this commit are the reproducible build (`nix/guest.nix`), and
+  were run again on Windows 11 (here → VM) and Kali (both ways).
+- Real input: keys through QEMU, a virtual mouse in a headless compositor.
+- Shared folder in Windows 11 and, for the first time ever in that VM, Server
+  2022: `Z:` appears by itself, reads and writes.
+- `cargo test`: both ways at once, paths outside the offer, through links, a
+  lost greeting, a new agent, the mount.
+
+### NOT verified
+
+- The owner's Hyprland session with the file manager of Vexyon as source and
+  target (the headless compositor was sway, with `wl-copy` and `cp`).
+- Dragging out of a guest under Wayland cannot be done; the "Host computer"
+  icon was only tried in Windows.
+
 ## Session (VMs, phase 2): Linux that installs itself; Vexyon Guest Tools for Linux; the disc put in by itself
 
 ### What changed

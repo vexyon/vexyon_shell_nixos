@@ -15,10 +15,14 @@ and [vexyon_shell_nixos](https://github.com/vexyon/vexyon_shell_nixos)
   installed, with its drivers and the guest tools: Windows 10, 11 and Server,
   Ubuntu, Debian, Kali, Fedora and its family, Arch. The disc with the password
   is taken out and deleted when it finishes.
+- **Copy and paste files between this computer and a VM**, both ways, folders
+  too, on Windows and Linux. And drag them: onto the VM's window, or out of it
+  (from Windows and from X11 desktops).
 - **Vexyon Guest Tools**, one disc for Windows and Linux. If a VM starts without
   them the disc is put in by itself, with a notice.
 - **The display follows the window on every Linux** too: also on Xfce and on the
   window managers that only listed the new size.
+- **Shared folders in Windows VMs**: they show up as a drive.
 - **Fast Windows VMs.** New ones get virtio disk and network from the start,
   Hyper-V enlightenments, one processor with several cores, a clock in local
   time and disk space given back when files are deleted. Existing ones: System →

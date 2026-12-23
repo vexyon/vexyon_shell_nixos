@@ -3493,7 +3493,7 @@ FloatingWindow {
                         Text {
                             Layout.fillWidth: true
                             text: "• " + I18n.t("Seamless mode (guest windows mixed with this desktop's): SPICE has no such mode. The VM runs in its own window or full screen.")
-                                + "\n• " + I18n.t("Copying files with Ctrl+C / Ctrl+V: the SPICE clipboard carries text and images. Files go in by dragging them onto the VM window, a shared folder (Linux guests) or a WebDAV share.")
+                                + "\n• " + I18n.t("Dragging files out of a VM whose desktop is Wayland (GNOME, Plasma): Wayland does not let another program see a drag. Copy and paste them, or drop them on the “Host computer” icon inside.")
                                 + "\n• " + I18n.t("3D in Windows guests through virtio-gpu: no stable driver exists. Only GPU passthrough of a second GPU gives Windows 3D.")
                                 + "\n• " + I18n.t("GPU passthrough with a single GPU: this computer would lose its display.")
                                 + "\n• " + I18n.t("Bridged networking over Wi-Fi, and this computer reaching its own bridged VMs (a macvtap limit): use Private NAT with port forwarding.")

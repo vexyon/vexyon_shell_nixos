@@ -298,7 +298,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(base);
             return;
         };
-        pa.offer(How::Copied, &[tree.clone()]).unwrap();
+        pa.offer(How::Copied, std::slice::from_ref(&tree)).unwrap();
         let Event::Offer(o) = rb.recv().unwrap() else { panic!() };
         let paths: Vec<PathBuf> = m.add(&o);
         let ok = std::process::Command::new("cp").arg("-r").arg(&paths[0]).arg(base.join("copia")).status().unwrap();

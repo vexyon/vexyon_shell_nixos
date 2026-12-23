@@ -91,10 +91,32 @@ unsafe extern "system" fn service(_: u32, _: *mut PWSTR) {
     let Ok(h) = (unsafe { RegisterServiceCtrlHandlerExW(NAME, Some(control), None) }) else { return };
     let _ = STATUS.set(h.0 as isize);
     tell(SERVICE_RUNNING);
+    std::thread::spawn(shared_folders);
     if let Err(e) = serve() {
         log(&format!("service: {e}"));
     }
     tell(SERVICE_STOPPED);
+}
+
+/// The first time a VM has a shared folder, Windows sets its driver up when the
+/// service that shows it (VirtioFsSvc) has already given up: it is started
+/// here. Without shared folders there is no such driver, and this ends.
+fn shared_folders() {
+    for _ in 0..40 {
+        if sc(&["query", "VirtioFsDrv"]).is_some_and(|o| o.contains("RUNNING")) {
+            if sc(&["query", "VirtioFsSvc"]).is_some_and(|o| o.contains("STOPPED")) {
+                sc(&["start", "VirtioFsSvc"]);
+            }
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
+}
+
+fn sc(args: &[&str]) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let o = std::process::Command::new("sc.exe").args(args).creation_flags(0x0800_0000).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 pub fn run() -> i32 {

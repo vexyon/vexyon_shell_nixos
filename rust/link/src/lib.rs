@@ -623,12 +623,12 @@ mod tests {
         let d = tmp("a");
         let tree = d.join("Carpeta amb çédilles i ñ");
         std::fs::create_dir_all(tree.join("dins/buida")).unwrap();
-        let big: Vec<u8> = (0..5_000_003u32).map(|i| (i * 7 >> 3) as u8).collect();
+        let big: Vec<u8> = (0..5_000_003u32).map(|i| ((i * 7) >> 3) as u8).collect();
         std::fs::write(tree.join("dins/gran.bin"), &big).unwrap();
         std::fs::write(tree.join("res"), b"").unwrap();
         std::os::unix::fs::symlink("/etc", tree.join("dins/etc")).unwrap();
         let ((pa, ra), (pb, rb)) = pair();
-        pa.offer(How::Dropped, &[tree.clone()]).unwrap();
+        pa.offer(How::Dropped, std::slice::from_ref(&tree)).unwrap();
         pb.offer(How::Copied, &[tree.clone(), tree.clone()]).unwrap();
         let get = |r: &Receiver<Event>| match r.recv().unwrap() { Event::Offer(o) => o, _ => panic!() };
         let (oa, ob) = (get(&ra), get(&rb));
